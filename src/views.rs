@@ -135,7 +135,7 @@ pub fn notice(msg: Option<&str>) -> String {
 }
 
 pub fn login_page(error: Option<&str>) -> String {
-    code_page("Grainette", "/login", "Ton code secret", error)
+    code_page("Grainette", "/login", "Ton code secret (ou le code parent)", error)
 }
 
 pub fn parent_login(error: Option<&str>) -> String {
@@ -152,8 +152,9 @@ fn code_page(title: &str, action: &str, label: &str, error: Option<&str>) -> Str
     {err}
     <form method="post" action="{action}">
       <label for="code">{label}</label>
-      <input id="code" name="code" type="password" inputmode="numeric" autocomplete="current-password" required autofocus>
+      <input id="code" name="code" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
       <button class="btn btn-primary btn-big" type="submit">Entrer</button>
+      <p class="muted small">Tape ton code, puis appuie sur « Entrer ».</p>
     </form>
     {back}
   </main>

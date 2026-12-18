@@ -294,3 +294,16 @@ async fn future_machine() {
     let (_, _, page) = send(&r, get("/futur?semaine=99999&mois=0", "")).await;
     assert!(page.contains("<b>10 €</b>") && page.contains("<b>1 mois</b>"));
 }
+
+#[tokio::test]
+async fn login_page_has_a_visible_enter_button_and_a_full_keyboard() {
+    let r = router(state(true, "2027-01-04"));
+    let child = login(&r, CHILD).await;
+    for path in ["/login", "/parent/login"] {
+        let (_, _, page) = send(&r, get(path, if path == "/login" { "" } else { &child })).await;
+        assert!(page.contains(r#"<button class="btn btn-primary btn-big" type="submit">Entrer</button>"#), "{path}");
+        assert!(page.contains("name=\"code\"") && page.contains("enterkeyhint=\"go\""), "{path}");
+        // Le code parent peut contenir des lettres : pas de clavier uniquement numérique.
+        assert!(!page.contains("inputmode=\"numeric\""), "{path}");
+    }
+}
