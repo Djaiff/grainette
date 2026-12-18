@@ -3,6 +3,7 @@
 
 mod auth;
 mod db;
+mod future;
 mod invest;
 mod lessons;
 mod plant;
@@ -372,6 +373,20 @@ async fn rocket_trade(State(st): State<Shared>, Path((k, action)): Path<(usize, 
     }
 }
 
+#[derive(Deserialize)]
+struct FutureQuery {
+    semaine: Option<String>,
+    mois: Option<String>,
+}
+
+async fn future_page(State(st): State<Shared>, Query(q): Query<FutureQuery>) -> Page {
+    let s = db::settings(&st.conn(), st.today())?;
+    // Curseurs : 0,50 € à 10 € par pas de 0,50 € ; 1 à 36 mois.
+    let weekly = q.semaine.and_then(|v| v.parse::<i64>().ok()).map(|v| (v.clamp(50, 1000) + 25) / 50 * 50).unwrap_or(200);
+    let months = q.mois.and_then(|v| v.parse::<u32>().ok()).map(|v| v.clamp(1, 36)).unwrap_or(12);
+    html(future::page(weekly, months, s.interest_permille))
+}
+
 async fn history(State(st): State<Shared>) -> Page {
     html(views::history_page(&db::moves(&st.conn(), 200)?))
 }
@@ -519,6 +534,7 @@ fn app(state: Shared) -> Router {
         .route("/lecons", get(lessons_page))
         .route("/lecons/{n}", get(lesson_page).post(lesson_answer))
         .route("/historique", get(history))
+        .route("/futur", get(future_page))
         .route("/investir", get(invest_page))
         .route("/investir/projets/{slot}", post(project_bet))
         .route("/investir/fusees/{k}/{action}", post(rocket_trade))

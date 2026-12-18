@@ -58,6 +58,20 @@
   document.addEventListener("input", function (e) {
     if (e.target.matches && e.target.matches("input[data-sort]")) sortPreview(e.target.form);
   });
+  // Machine à futur : valeurs des curseurs en direct, calcul au lâcher.
+  document.addEventListener("input", function (e) {
+    var i = e.target;
+    if (!i.closest || !i.closest("form[data-autosubmit]")) return;
+    var out = i.form.querySelector('output[for="' + i.id + '"]');
+    if (!out) return;
+    var v = Number(i.value);
+    out.textContent = out.dataset.out === "euros" ? euros(v)
+      : v % 12 === 0 ? (v / 12) + (v === 12 ? " an" : " ans") : v + " mois";
+  });
+  document.addEventListener("change", function (e) {
+    var f = e.target.closest && e.target.closest("form[data-autosubmit]");
+    if (f) f.submit();
+  });
   document.addEventListener("DOMContentLoaded", function () {
     document.querySelectorAll("form[data-total]").forEach(sortPreview);
   });

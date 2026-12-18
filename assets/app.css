@@ -228,3 +228,16 @@ form.split .btn { grid-column: 1 / -1; }
 .chart .hit { fill: transparent; }
 .chart .hit:hover { fill: var(--accent); fill-opacity: .25; }
 dl.facts.mine { grid-template-columns: repeat(3, 1fr); }
+
+/* Machine à futur : bleu = mis par l'enfant, doré = intérêts */
+:root { --blue: #2f6fd0; --gold: #d49a12; }
+@media (prefers-color-scheme: dark) { :root:where(:not([data-theme="light"])) { --blue: #6c9cf0; --gold: #e8b84a; } }
+:root[data-theme="dark"] { --blue: #6c9cf0; --gold: #e8b84a; }
+input[type="range"] { padding: 0; min-height: 2.6rem; border: 0; background: transparent; accent-color: var(--accent); }
+.future-sum { font-size: 1.1rem; }
+.gold { color: var(--gold); }
+.future .put { fill: var(--blue); } .future .int { fill: var(--gold); }
+.chart .val { fill: var(--text); font-size: 11px; font-weight: 700; }
+.legend { font-size: .88rem; }
+.sw { display: inline-block; width: .8rem; height: .8rem; border-radius: 3px; vertical-align: -1px; }
+.sw.put { background: var(--blue); } .sw.int { background: var(--gold); }

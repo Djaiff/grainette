@@ -266,6 +266,7 @@ pub fn home(h: Home) -> String {
   </div>
 </section>
 {lesson}
+<a class="card lesson-card" href="/futur"><span class="big-icon">🔮</span><span><small>Combien j'aurai plus tard ?</small><b>La machine à futur</b></span></a>
 <section class="card">
   <h2>Ce mois-ci</h2>
   <div class="stats">
@@ -468,6 +469,7 @@ pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) 
   </form>
 </section>"#
     ));
+    html.push_str(r#"<a class="card lesson-card" href="/futur"><span class="big-icon">🔮</span><span><small>Et si j'épargnais chaque semaine ?</small><b>La machine à futur</b></span></a>"#);
     let done: Vec<&Goal> = goals.iter().filter(|g| g.done_at.as_deref().is_some_and(|d| d != "abandonne")).collect();
     if !done.is_empty() {
         html.push_str("<section class=\"card\"><h2>Objectifs réussis 🏆</h2><ul class=\"plain\">");

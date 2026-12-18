@@ -261,3 +261,14 @@ async fn rockets_buy_and_sell() {
     let (_, _, hist) = send(&r, get("/historique", "")).await;
     assert!(hist.contains("Investi dans une fusée") && hist.contains("🐢 Tortue"));
 }
+
+#[tokio::test]
+async fn future_machine() {
+    let r = router(state(false, "2027-01-04"));
+    let (_, _, page) = send(&r, get("/futur", "")).await;
+    assert!(page.contains("j&#39;aurai") || page.contains("j'aurai"));
+    assert!(page.contains("<b>2 €</b>") && page.contains("<b>1 an</b>") && page.contains("118,56 €"));
+    assert_eq!(page.matches("class=\"put\"").count(), 6);
+    let (_, _, page) = send(&r, get("/futur?semaine=99999&mois=0", "")).await;
+    assert!(page.contains("<b>10 €</b>") && page.contains("<b>1 mois</b>"));
+}
