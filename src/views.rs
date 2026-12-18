@@ -73,6 +73,7 @@ fn head(title: &str) -> String {
 const TABS: &[(&str, &str, &str)] = &[
     ("/", "🏠", "Accueil"),
     ("/objectifs", "🎯", "Objectifs"),
+    ("/investir", "📈", "Investir"),
     ("/lecons", "📚", "Leçons"),
     ("/historique", "🧾", "Historique"),
 ];
@@ -103,7 +104,7 @@ pub fn layout(title: &str, active: &str, body: &str) -> String {
     )
 }
 
-fn notice(msg: Option<&str>) -> String {
+pub fn notice(msg: Option<&str>) -> String {
     let text = match msg {
         Some("depense") => "C'est noté ! 👍",
         Some("epargne") => "Bravo, ta graine grandit ! 🌱",
@@ -118,9 +119,11 @@ fn notice(msg: Option<&str>) -> String {
         Some("reglages") => "Réglages enregistrés.",
         Some("lecon") => "Une leçon de plus est débloquée.",
         Some("annule") => "Mouvement annulé.",
+        Some("mise") => "C'est misé. Résultat à la date indiquée : patience !",
+        Some("deja") => "Tu as déjà misé sur ce projet cette semaine.",
         _ => return String::new(),
     };
-    let warn = matches!(msg, Some("trop" | "montant" | "nom"));
+    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja"));
     format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
 }
 
@@ -484,6 +487,8 @@ fn kind_label(k: &str) -> &'static str {
         "interets" => "Intérêts",
         "achat" => "Objectif acheté",
         "ajustement" => "Correction",
+        "mise" => "Mise sur un projet",
+        "gain" => "Résultat d'un projet",
         _ => "?",
     }
 }
@@ -493,7 +498,8 @@ fn signed(m: &Move) -> (String, &'static str) {
     match m.kind.as_str() {
         "poche" | "cadeau" | "interets" => (format!("+{}", euros(m.amount)), "pos"),
         "ajustement" if m.amount >= 0 => (format!("+{}", euros(m.amount)), "pos"),
-        "depense" | "achat" | "ajustement" => (format!("-{}", euros(m.amount.abs())), "neg"),
+        "gain" => (format!("+{}", euros(m.amount)), "pos"),
+        "depense" | "achat" | "ajustement" | "mise" => (format!("-{}", euros(m.amount.abs())), "neg"),
         _ => (euros(m.amount), "muted"),
     }
 }
@@ -583,6 +589,14 @@ pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg
   </form>
 </section>
 <section class="card">
+  <h2>Investir</h2>
+  <form method="post" action="/parent/investir" class="form">
+    <label class="check"><input type="checkbox" name="on" value="1"{invest_on}> Onglet Investir ouvert (projets d'entreprises et fusées)</label>
+    <button class="btn" type="submit">Enregistrer</button>
+  </form>
+  <p class="muted small">Tout est fictif et calculé par l'app, sans possibilité de rejouer un tirage. Les gains et les pertes comptent dans sa tirelire : si elle gagne, c'est à vous d'honorer la différence en vrai argent ; si elle perd, la somme disparaît de la tirelire. Elle ne peut jamais miser plus que ce qu'elle a.</p>
+</section>
+<section class="card">
   <h2>Leçons</h2>
   <p class="muted">{unlocked} leçon(s) sur {total} débloquée(s), une de plus chaque semaine.</p>
   <form method="post" action="/parent/lecon"><button class="btn" type="submit">Débloquer la leçon suivante</button></form>
@@ -600,6 +614,7 @@ pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg
         unlocked = unlocked.min(LESSONS.len() as i64),
         total = LESSONS.len(),
         moves = moves_list(moves, true),
+        invest_on = if s.invest_on { " checked" } else { "" },
     );
     layout("Parent", "", &body)
 }

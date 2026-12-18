@@ -24,27 +24,60 @@ pub fn open(path: &str) -> Result<Connection> {
              done_at    TEXT
          );
 
-         -- kind : poche (argent de poche), cadeau, depense, epargne (tirelire -> objectif),
-         -- retrait (objectif -> tirelire), interets (vers un objectif), achat (objectif atteint, dépensé),
-         -- ajustement (correction par le parent, signée).
-         CREATE TABLE IF NOT EXISTS moves (
-             id      INTEGER PRIMARY KEY,
-             day     TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
-             kind    TEXT    NOT NULL CHECK (kind IN ('poche', 'cadeau', 'depense', 'epargne', 'retrait',
-                                                      'interets', 'achat', 'ajustement')),
-             amount  INTEGER NOT NULL,
-             label   TEXT    NOT NULL DEFAULT '',
-             goal_id INTEGER REFERENCES goals (id),
-             by      TEXT    NOT NULL DEFAULT 'enfant'
-         );
-
          CREATE TABLE IF NOT EXISTS lessons_done (
              lesson  INTEGER PRIMARY KEY,
              done_at TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
              correct INTEGER NOT NULL
          );",
     )?;
+    migrate_moves(&conn)?;
+    crate::projects::create_tables(&conn)?;
     Ok(conn)
+}
+
+/// Table des mouvements, version actuelle.
+/// kind : poche (argent de poche), cadeau, depense, epargne (pot Épargner -> objectif),
+/// retrait (objectif -> pot), interets (vers un objectif, ou vers le pot Épargner sans objectif),
+/// achat (objectif atteint, dépensé), ajustement (correction par le parent, signée),
+/// tri (de « à ranger » vers un pot), mise / gain (projets d'entreprises),
+/// investi / recupere (fusées : `rocket`, `units` = parts achetées ou vendues).
+/// pot : où l'argent entre ou sort (a_ranger, depenser, epargner, partager).
+/// tag : besoin ou envie, pour les dépenses.
+const MOVES: &str = "CREATE TABLE moves (
+    id      INTEGER PRIMARY KEY,
+    day     TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
+    kind    TEXT    NOT NULL CHECK (kind IN ('poche', 'cadeau', 'depense', 'epargne', 'retrait', 'interets', 'achat',
+                                             'ajustement', 'tri', 'mise', 'gain', 'investi', 'recupere')),
+    amount  INTEGER NOT NULL,
+    label   TEXT    NOT NULL DEFAULT '',
+    goal_id INTEGER REFERENCES goals (id),
+    by      TEXT    NOT NULL DEFAULT 'enfant',
+    pot     TEXT    NOT NULL DEFAULT 'epargner' CHECK (pot IN ('a_ranger', 'depenser', 'epargner', 'partager')),
+    tag     TEXT    CHECK (tag IN ('besoin', 'envie')),
+    rocket  INTEGER,
+    units   REAL
+)";
+
+/// Crée la table des mouvements, ou met à jour celle d'une version précédente
+/// (sans les pots) : tout l'argent existant va dans le pot Épargner.
+fn migrate_moves(conn: &Connection) -> Result<()> {
+    let sql: Option<String> =
+        conn.query_row("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'moves'", [], |r| r.get(0)).optional()?;
+    match sql {
+        None => conn.execute_batch(MOVES),
+        Some(sql) if sql.contains("rocket") => Ok(()),
+        Some(_) => conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             BEGIN;
+             ALTER TABLE moves RENAME TO moves_old;
+             {MOVES};
+             INSERT INTO moves (id, day, kind, amount, label, goal_id, by, pot)
+                 SELECT id, day, kind, amount, label, goal_id, by, 'epargner' FROM moves_old;
+             DROP TABLE moves_old;
+             COMMIT;
+             PRAGMA foreign_keys = ON;"
+        )),
+    }
 }
 
 // ---------- Réglages ----------
@@ -66,6 +99,10 @@ pub struct Settings {
     pub interest_paid_month: String,
     /// Leçons débloquées en plus par le parent.
     pub extra_lessons: i64,
+    /// Graine de l'installation : fixe les projets et les prix des fusées.
+    pub seed: u64,
+    /// Onglet Investir activé par le parent.
+    pub invest_on: bool,
 }
 
 fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -106,6 +143,15 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
         allowance_paid_until: date("allowance_paid_until")?.unwrap_or(today),
         interest_paid_month: get(conn, "interest_paid_month")?.unwrap_or_else(|| month(today)),
         extra_lessons: num("extra_lessons", 0)?,
+        seed: match get(conn, "seed")?.and_then(|v| v.parse().ok()) {
+            Some(v) => v,
+            None => {
+                let v = crate::rng::new_seed();
+                set(conn, "seed", &v.to_string())?;
+                v
+            }
+        },
+        invest_on: num("invest_on", 1)? != 0,
     };
     if get(conn, "allowance_paid_until")?.is_none() {
         set(conn, "allowance_paid_until", &s.allowance_paid_until.to_string())?;
@@ -122,6 +168,10 @@ pub fn save_settings(conn: &Connection, name: &str, allowance: i64, day: u32, in
     set(conn, "allowance_day", &day.to_string())?;
     set(conn, "interest_permille", &interest_permille.to_string())?;
     Ok(())
+}
+
+pub fn save_invest_on(conn: &Connection, on: bool) -> Result<()> {
+    set(conn, "invest_on", if on { "1" } else { "0" })
 }
 
 pub fn unlock_next_lesson(conn: &Connection) -> Result<()> {
@@ -193,6 +243,7 @@ pub fn month_name(d: NaiveDate) -> &'static str {
 
 /// Effet d'un mouvement sur la tirelire (argent disponible).
 const WALLET: &str = "CASE kind WHEN 'poche' THEN amount WHEN 'cadeau' THEN amount WHEN 'ajustement' THEN amount
+                      WHEN 'mise' THEN -amount WHEN 'gain' THEN amount
                       WHEN 'depense' THEN -amount WHEN 'epargne' THEN -amount WHEN 'retrait' THEN amount
                       ELSE 0 END";
 /// Effet d'un mouvement sur l'objectif lié.

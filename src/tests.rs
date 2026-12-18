@@ -189,3 +189,34 @@ fn both_codes_or_none() {
     assert!(auth::Auth::new(Some(cheap_hash("1234")), None).is_err());
     assert!(auth::Auth::new(Some("pas une empreinte".into()), Some(cheap_hash("x"))).is_err());
 }
+
+#[tokio::test]
+async fn investing_in_a_weekly_project() {
+    // Mercredi 6 janvier 2027 ; résultat du projet prudent le lundi 11.
+    let st = state(false, "2027-01-06");
+    let r = router(st.clone());
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=10&label=Mamie")).await;
+    let (_, _, page) = send(&r, get("/investir", "")).await;
+    assert!(page.contains("Les projets de la semaine") && page.contains("Notre projet"));
+    assert!(page.contains("Une estimation n'est pas une promesse"));
+    assert_eq!(page.matches("action=\"/investir/projets/").count(), 3);
+
+    let (_, h, _) = send(&r, post("/investir/projets/0", "", "amount=20")).await;
+    assert_eq!(location(&h), "/investir?m=trop");
+    let (_, h, _) = send(&r, post("/investir/projets/0", "", "amount=4")).await;
+    assert_eq!(location(&h), "/investir?m=mise");
+    let (_, h, _) = send(&r, post("/investir/projets/0", "", "amount=1")).await;
+    assert_eq!(location(&h), "/investir?m=deja");
+    let (st_code, _, _) = send(&r, post("/investir/projets/7", "", "amount=1")).await;
+    assert_eq!(st_code, StatusCode::BAD_REQUEST);
+    assert_eq!(db::wallet(&st.conn()).unwrap(), 600);
+    let (_, _, page) = send(&r, get("/investir", "")).await;
+    assert!(page.contains("Tu as misé <b>4 €</b>"));
+
+    // Le parent ferme l'onglet : plus de mise possible.
+    send(&r, post("/parent/investir", "", "")).await;
+    let (_, _, page) = send(&r, get("/investir", "")).await;
+    assert!(page.contains("fermé"));
+    let (_, h, _) = send(&r, post("/investir/projets/1", "", "amount=1")).await;
+    assert_eq!(location(&h), "/investir");
+}

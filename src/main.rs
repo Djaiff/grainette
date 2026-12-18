@@ -3,8 +3,11 @@
 
 mod auth;
 mod db;
+mod invest;
 mod lessons;
 mod plant;
+mod projects;
+mod rng;
 mod views;
 
 use std::{
@@ -79,6 +82,14 @@ fn msg(q: &Msg) -> Option<&str> {
 
 // ---------- Pages de l'enfant ----------
 
+/// Versements automatiques et résultats des projets arrivés à échéance.
+fn refresh(conn: &mut Connection, today: NaiveDate) -> rusqlite::Result<db::Settings> {
+    db::catch_up(conn, today)?;
+    let s = db::settings(conn, today)?;
+    projects::settle(conn, s.seed, today)?;
+    Ok(s)
+}
+
 /// Leçon de la semaine : la première débloquée et pas encore réussie.
 fn lesson_of_week(conn: &Connection, s: &db::Settings, today: NaiveDate) -> rusqlite::Result<Option<(usize, &'static lessons::Lesson)>> {
     let unlocked = db::lessons_unlocked(s, today);
@@ -93,8 +104,7 @@ fn lesson_of_week(conn: &Connection, s: &db::Settings, today: NaiveDate) -> rusq
 async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
-    db::catch_up(&mut conn, today)?;
-    let s = db::settings(&conn, today)?;
+    let s = refresh(&mut conn, today)?;
     let goals = db::goals(&conn)?;
     html(views::home(views::Home {
         settings: &s,
@@ -135,8 +145,7 @@ async fn spend(State(st): State<Shared>, Form(f): Form<AmountForm>) -> Page {
 async fn goals_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
-    db::catch_up(&mut conn, today)?;
-    let s = db::settings(&conn, today)?;
+    let s = refresh(&mut conn, today)?;
     html(views::goals_page(&db::goals(&conn)?, db::wallet(&conn)?, &s, msg(&q)))
 }
 
@@ -229,6 +238,40 @@ async fn lesson_answer(State(st): State<Shared>, Path(n): Path<usize>, Form(a): 
     html(views::lesson_page(n, l, Some(a.answer)))
 }
 
+async fn invest_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    let s = refresh(&mut conn, today)?;
+    let week = projects::week_of(today);
+    html(invest::page(invest::Invest {
+        on: s.invest_on,
+        today,
+        savings: db::wallet(&conn)?,
+        offers: &projects::offers(s.seed, week),
+        this_week: &projects::bets_of_week(&conn, week)?,
+        running: &projects::running(&conn)?,
+        results: &projects::results(&conn, 6)?,
+        rockets: String::new(),
+        msg: msg(&q),
+    }))
+}
+
+async fn project_bet(State(st): State<Shared>, Path(slot): Path<i64>, Form(f): Form<OptAmount>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    let s = refresh(&mut conn, today)?;
+    if !s.invest_on {
+        return Ok(Redirect::to("/investir").into_response());
+    }
+    let Some(amount) = views::parse_euros(&f.amount) else { return to("/investir", "montant") };
+    match projects::place(&mut conn, s.seed, today, slot, amount)? {
+        Ok(()) => to("/investir", "mise"),
+        Err(projects::BetError::NotEnough) => to("/investir", "trop"),
+        Err(projects::BetError::AlreadyBet) => to("/investir", "deja"),
+        Err(projects::BetError::Closed) => Ok(StatusCode::BAD_REQUEST.into_response()),
+    }
+}
+
 async fn history(State(st): State<Shared>) -> Page {
     html(views::history_page(&db::moves(&st.conn(), 200)?))
 }
@@ -238,8 +281,7 @@ async fn history(State(st): State<Shared>) -> Page {
 async fn parent_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
-    db::catch_up(&mut conn, today)?;
-    let s = db::settings(&conn, today)?;
+    let s = refresh(&mut conn, today)?;
     html(views::parent_page(&s, db::wallet(&conn)?, &db::moves(&conn, 50)?, db::lessons_unlocked(&s, today), msg(&q)))
 }
 
@@ -301,6 +343,19 @@ async fn parent_settings(State(st): State<Shared>, Form(f): Form<SettingsForm>) 
     to("/parent", "reglages")
 }
 
+#[derive(Deserialize)]
+struct Toggle {
+    #[serde(default)]
+    on: Option<String>,
+}
+
+async fn parent_invest(State(st): State<Shared>, Form(f): Form<Toggle>) -> Page {
+    let conn = st.conn();
+    db::settings(&conn, st.today())?;
+    db::save_invest_on(&conn, f.on.is_some())?;
+    to("/parent", "reglages")
+}
+
 async fn parent_unlock(State(st): State<Shared>) -> Page {
     db::unlock_next_lesson(&st.conn())?;
     to("/parent", "lecon")
@@ -338,6 +393,9 @@ fn app(state: Shared) -> Router {
         .route("/lecons", get(lessons_page))
         .route("/lecons/{n}", get(lesson_page).post(lesson_answer))
         .route("/historique", get(history))
+        .route("/investir", get(invest_page))
+        .route("/investir/projets/{slot}", post(project_bet))
+        .route("/parent/investir", post(parent_invest))
         .route("/parent", get(parent_page))
         .route("/parent/login", get(auth::parent_login_page).post(auth::parent_login))
         .route("/parent/quitter", post(auth::parent_logout))
@@ -409,10 +467,7 @@ async fn serve() {
         eprintln!("Attention : pas de codes, l'app est ouverte en mode parent (accès local seulement).");
     }
     let mut conn = db::open(&db_path).expect("ouverture de la base SQLite");
-    let n = db::catch_up(&mut conn, Local::now().date_naive()).expect("versements automatiques");
-    if n > 0 {
-        println!("{n} versement(s) automatique(s) rattrapé(s)");
-    }
+    refresh(&mut conn, Local::now().date_naive()).expect("versements automatiques");
     let state = Arc::new(AppState { db: Mutex::new(conn), auth, today: None });
 
     // Versements automatiques toutes les heures, même si personne n'ouvre l'app.
@@ -421,7 +476,7 @@ async fn serve() {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            if let Err(e) = db::catch_up(&mut bg.conn(), Local::now().date_naive()) {
+            if let Err(e) = refresh(&mut bg.conn(), Local::now().date_naive()) {
                 eprintln!("versements automatiques : {e}");
             }
         }

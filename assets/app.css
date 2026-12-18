@@ -174,3 +174,24 @@ ul.plain li { padding: .35rem 0; }
 .login label { display: block; font-weight: 700; margin: 1rem 0 .4rem; }
 .login input { text-align: center; font-size: 1.6rem; letter-spacing: .3em; }
 .err { color: var(--neg); font-weight: 700; }
+
+/* Investir */
+h3 { font-size: 1.08rem; margin: 0; }
+.offer-head { display: flex; gap: .7rem; align-items: center; margin-bottom: .3rem; }
+.risk { font-size: .78rem; font-weight: 700; padding: .1rem .55rem; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
+.risk.r1 { color: var(--pos); } .risk.r3 { color: var(--neg); }
+dl.facts { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem; margin: .6rem 0 0; }
+dl.facts > div { background: var(--soft); border-radius: 14px; padding: .45rem .6rem; }
+dl.facts dt { font-size: .75rem; color: var(--muted); font-weight: 600; }
+dl.facts dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+.dots { display: flex; gap: 3px; margin-top: .2rem; }
+.dots i { width: .62rem; height: .62rem; border-radius: 50%; background: var(--line); }
+.dots i.y { background: var(--accent); }
+.preview { background: var(--soft); border-radius: 14px; padding: .55rem .75rem; }
+.warning { background: var(--warn-bg); border-radius: 14px; padding: .55rem .75rem; font-size: .92rem; }
+.placed { background: var(--soft); border-radius: 14px; padding: .55rem .75rem; margin-top: .7rem; }
+.outcome { border-top: 1px solid var(--line); padding: .6rem 0; }
+.outcome:first-of-type { border-top: 0; }
+.retiens { background: var(--soft); border-radius: 14px; padding: .5rem .7rem; }
+label.check { display: flex; gap: .6rem; align-items: center; font-weight: 600; }
+label.check input { width: 1.3rem; height: 1.3rem; min-height: 0; accent-color: var(--accent); }
