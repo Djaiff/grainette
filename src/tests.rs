@@ -168,15 +168,31 @@ async fn lessons_unlock_and_quiz() {
     // Leçon 2 verrouillée.
     let (st, h, _) = send(&r, get("/lecons/2", "")).await;
     assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/lecons"));
-    let (_, _, bad) = send(&r, post("/lecons/1", "", "answer=2")).await;
+    let (_, _, bad) = send(&r, post("/lecons/1", "", "q0=2")).await;
     assert!(bad.contains("Pas tout à fait"));
-    let (_, _, good) = send(&r, post("/lecons/1", "", "answer=0")).await;
+    let (_, _, good) = send(&r, post("/lecons/1", "", "q0=0")).await;
     assert!(good.contains("Bravo"));
     let (_, _, list) = send(&r, get("/lecons", "")).await;
     assert!(list.contains("réussie"));
     // Le parent débloque la suivante.
     send(&r, post("/parent/lecon", "", "")).await;
     assert_eq!(send(&r, get("/lecons/2", "")).await.0, StatusCode::OK);
+
+    // Les leçons sur le risque viennent après la 4e : identifiant 13, cinquième position.
+    for _ in 0..3 {
+        send(&r, post("/parent/lecon", "", "")).await;
+    }
+    let (st, _, page) = send(&r, get("/lecons/13", "")).await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(page.contains("Plus on peut gagner, plus on peut perdre") && page.contains("1/3 · "));
+    assert_eq!(send(&r, get("/lecons/5", "")).await.0, StatusCode::SEE_OTHER, "pas encore débloquée");
+    assert_eq!(send(&r, post("/lecons/13", "", "q0=1&q1=1")).await.0, StatusCode::BAD_REQUEST);
+    let (_, _, bad) = send(&r, post("/lecons/13", "", "q0=1&q1=1&q2=0")).await;
+    assert!(bad.contains("Pas tout à fait") && bad.contains("✅") && bad.contains("❌"));
+    let (_, _, good) = send(&r, post("/lecons/13", "", "q0=1&q1=1&q2=1")).await;
+    assert!(good.contains("Bravo"));
+    let (_, _, list) = send(&r, get("/lecons", "")).await;
+    assert!(list.contains("href=\"/lecons/13\"") && list.contains("5. Investir"));
 }
 
 #[tokio::test]

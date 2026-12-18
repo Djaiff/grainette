@@ -175,7 +175,7 @@ pub struct Home<'a> {
     pub pots: [i64; 4],
     pub goals: &'a [Goal],
     pub month: (i64, i64, i64),
-    pub lesson: Option<(usize, &'a Lesson)>,
+    pub lesson: Option<&'a Lesson>,
     pub msg: Option<&'a str>,
 }
 
@@ -235,9 +235,9 @@ pub fn home(h: Home) -> String {
         })
         .collect();
     let lesson = match h.lesson {
-        Some((i, l)) => format!(
+        Some(l) => format!(
             r#"<a class="card lesson-card" href="/lecons/{n}"><span class="big-icon">{icon}</span><span><small>Leçon de la semaine</small><b>{title}</b></span></a>"#,
-            n = i + 1,
+            n = l.id,
             icon = l.icon,
             title = esc(l.title),
         ),
@@ -501,7 +501,8 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], days_to_next: i64) -> S
     let mut html = String::from("<h1>Leçons</h1><p class=\"muted\">Une nouvelle leçon chaque semaine. Quelques minutes suffisent !</p><ul class=\"lessons\">");
     for (i, l) in LESSONS.iter().enumerate() {
         let n = i as i64 + 1;
-        let state = done.iter().find(|(k, _)| *k == n);
+        let id = l.id;
+        let state = done.iter().find(|(k, _)| *k == id);
         if n <= unlocked {
             let mark = match state {
                 Some((_, true)) => "<span class=\"badge ok\">✓ réussie</span>",
@@ -509,7 +510,7 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], days_to_next: i64) -> S
                 None => "<span class=\"badge new\">nouvelle</span>",
             };
             html.push_str(&format!(
-                r#"<li><a href="/lecons/{n}"><span class="big-icon">{icon}</span><span class="lt">{n}. {title}</span>{mark}</a></li>"#,
+                r#"<li><a href="/lecons/{id}"><span class="big-icon">{icon}</span><span class="lt">{n}. {title}</span>{mark}</a></li>"#,
                 icon = l.icon,
                 title = esc(l.title),
             ));
@@ -529,31 +530,52 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], days_to_next: i64) -> S
     layout("Leçons", "Leçons", &html)
 }
 
-/// Une leçon ; `answered` : réponse choisie, pour afficher la correction.
-pub fn lesson_page(n: usize, l: &Lesson, answered: Option<usize>) -> String {
+/// Une leçon ; `answered` : réponses choisies (une par question), pour afficher la correction.
+pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>) -> String {
+    let n = l.id;
     let text: String = l.text.iter().map(|p| format!("<p>{}</p>", esc(p))).collect();
+    let several = l.quiz.len() > 1;
     let quiz = match answered {
         None => {
-            let choices: String = l
-                .choices
+            let questions: String = l
+                .quiz
                 .iter()
                 .enumerate()
-                .map(|(i, c)| format!(r#"<label class="choice"><input type="radio" name="answer" value="{i}" required><span>{}</span></label>"#, esc(c)))
+                .map(|(k, q)| {
+                    let choices: String = q
+                        .choices
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| format!(r#"<label class="choice"><input type="radio" name="q{k}" value="{i}" required><span>{}</span></label>"#, esc(c)))
+                        .collect();
+                    let num = if several { format!("{}/{} · ", k + 1, l.quiz.len()) } else { String::new() };
+                    format!(r#"<fieldset class="question"><legend><h2>❓ {num}{}</h2></legend>{choices}</fieldset>"#, esc(q.question))
+                })
+                .collect();
+            format!(r#"<form method="post" action="/lecons/{n}" class="quiz">{questions}<button class="btn btn-primary btn-big" type="submit">Valider</button></form>"#)
+        }
+        Some(answers) => {
+            let all = l.quiz.iter().zip(answers).all(|(q, a)| q.answer == *a);
+            let details: String = l
+                .quiz
+                .iter()
+                .zip(answers)
+                .map(|(q, a)| {
+                    let ok = q.answer == *a;
+                    format!(
+                        r#"<div class="result {cls}"><p>{mark} {question}</p><p><b>Réponse : {right}</b></p><p>{why}</p></div>"#,
+                        cls = if ok { "good" } else { "bad" },
+                        mark = if ok { "✅" } else { "❌" },
+                        question = esc(q.question),
+                        right = esc(q.choices[q.answer]),
+                        why = esc(q.explanation),
+                    )
+                })
                 .collect();
             format!(
-                r#"<form method="post" action="/lecons/{n}" class="quiz"><h2>❓ {q}</h2>{choices}<button class="btn btn-primary btn-big" type="submit">Valider</button></form>"#,
-                q = esc(l.question)
-            )
-        }
-        Some(a) => {
-            let ok = a == l.answer;
-            format!(
-                r#"<div class="result {cls}"><h2>{title}</h2><p><b>Réponse : {right}</b></p><p>{why}</p></div>{retry}"#,
-                cls = if ok { "good" } else { "bad" },
-                title = if ok { "🎉 Bravo, c'est juste !" } else { "Pas tout à fait…" },
-                right = esc(l.choices[l.answer]),
-                why = esc(l.explanation),
-                retry = if ok {
+                r#"<h2>{title}</h2>{details}{retry}"#,
+                title = if all { "🎉 Bravo, c'est juste !" } else { "Pas tout à fait…" },
+                retry = if all {
                     "<a class=\"btn btn-big\" href=\"/lecons\">Voir les leçons</a>".to_string()
                 } else {
                     format!("<a class=\"btn btn-big\" href=\"/lecons/{n}\">Réessayer</a>")

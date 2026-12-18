@@ -93,14 +93,13 @@ fn refresh(conn: &mut Connection, today: NaiveDate) -> rusqlite::Result<db::Sett
 }
 
 /// Leçon de la semaine : la première débloquée et pas encore réussie.
-fn lesson_of_week(conn: &Connection, s: &db::Settings, today: NaiveDate) -> rusqlite::Result<Option<(usize, &'static lessons::Lesson)>> {
+fn lesson_of_week(conn: &Connection, s: &db::Settings, today: NaiveDate) -> rusqlite::Result<Option<&'static lessons::Lesson>> {
     let unlocked = db::lessons_unlocked(s, today);
     let done = db::lessons_done(conn)?;
     Ok(lessons::LESSONS
         .iter()
-        .enumerate()
         .take(unlocked.max(0) as usize)
-        .find(|(i, _)| !done.iter().any(|(k, ok)| *k == *i as i64 + 1 && *ok)))
+        .find(|l| !done.iter().any(|(k, ok)| *k == l.id && *ok)))
 }
 
 async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
@@ -265,32 +264,34 @@ async fn lessons_page(State(st): State<Shared>) -> Page {
     html(views::lessons_page(db::lessons_unlocked(&s, today), &db::lessons_done(&conn)?, 7 - since % 7))
 }
 
-fn unlocked_lesson(st: &Shared, n: usize) -> Result<Option<&'static lessons::Lesson>, AppError> {
+/// Leçon par son identifiant, si elle est déjà débloquée (position dans l'ordre < nombre débloqué).
+fn unlocked_lesson(st: &Shared, id: i64) -> Result<Option<&'static lessons::Lesson>, AppError> {
     let today = st.today();
     let s = db::settings(&st.conn(), today)?;
-    let ok = n >= 1 && n <= lessons::LESSONS.len() && n as i64 <= db::lessons_unlocked(&s, today);
-    Ok(ok.then(|| &lessons::LESSONS[n - 1]))
+    let unlocked = db::lessons_unlocked(&s, today);
+    Ok(lessons::by_id(id).filter(|(pos, _)| (*pos as i64) < unlocked).map(|(_, l)| l))
 }
 
-async fn lesson_page(State(st): State<Shared>, Path(n): Path<usize>) -> Page {
-    match unlocked_lesson(&st, n)? {
-        Some(l) => html(views::lesson_page(n, l, None)),
+async fn lesson_page(State(st): State<Shared>, Path(id): Path<i64>) -> Page {
+    match unlocked_lesson(&st, id)? {
+        Some(l) => html(views::lesson_page(l, None)),
         None => Ok(Redirect::to("/lecons").into_response()),
     }
 }
 
-#[derive(Deserialize)]
-struct Answer {
-    answer: usize,
-}
-
-async fn lesson_answer(State(st): State<Shared>, Path(n): Path<usize>, Form(a): Form<Answer>) -> Page {
-    let Some(l) = unlocked_lesson(&st, n)? else { return Ok(Redirect::to("/lecons").into_response()) };
-    if a.answer >= l.choices.len() {
-        return Ok(StatusCode::BAD_REQUEST.into_response());
+/// Réponses du quiz : q0, q1, … (une par question).
+async fn lesson_answer(State(st): State<Shared>, Path(id): Path<i64>, Form(f): Form<std::collections::HashMap<String, String>>) -> Page {
+    let Some(l) = unlocked_lesson(&st, id)? else { return Ok(Redirect::to("/lecons").into_response()) };
+    let mut answers = Vec::with_capacity(l.quiz.len());
+    for (i, q) in l.quiz.iter().enumerate() {
+        match f.get(&format!("q{i}")).and_then(|v| v.parse::<usize>().ok()).filter(|a| *a < q.choices.len()) {
+            Some(a) => answers.push(a),
+            None => return Ok(StatusCode::BAD_REQUEST.into_response()),
+        }
     }
-    db::mark_lesson(&st.conn(), n as i64, a.answer == l.answer)?;
-    html(views::lesson_page(n, l, Some(a.answer)))
+    let all_right = l.quiz.iter().zip(&answers).all(|(q, a)| q.answer == *a);
+    db::mark_lesson(&st.conn(), l.id, all_right)?;
+    html(views::lesson_page(l, Some(&answers)))
 }
 
 async fn invest_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
