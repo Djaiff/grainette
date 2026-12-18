@@ -16,7 +16,7 @@ use argon2::{
     Argon2,
 };
 use axum::{
-    extract::{ConnectInfo, Request, State},
+    extract::{ConnectInfo, Query, Request, State},
     http::{header, HeaderMap, StatusCode},
     middleware::Next,
     response::{Html, IntoResponse, Redirect, Response},
@@ -179,6 +179,10 @@ pub async fn guard(State(state): State<Shared>, req: Request, next: Next) -> Res
         if req.headers().contains_key("hx-request") {
             return (StatusCode::UNAUTHORIZED, [("HX-Redirect", "/parent/login")]).into_response();
         }
+        // Un formulaire envoyé après la fin de la session parent n'est pas enregistré : le dire.
+        if req.method() == axum::http::Method::POST {
+            return Redirect::to("/parent/login?expire=1").into_response();
+        }
         return Redirect::to("/parent/login").into_response();
     }
     next.run(req).await
@@ -250,11 +254,19 @@ pub async fn login(
     res
 }
 
-pub async fn parent_login_page(State(state): State<Shared>, headers: HeaderMap) -> Response {
+#[derive(Deserialize)]
+pub struct Expired {
+    expire: Option<String>,
+}
+
+pub const EXPIRED: &str =
+    "Ta session parent a expiré (30 minutes) : rien n'a été enregistré. Entre ton code parent, puis refais l'opération.";
+
+pub async fn parent_login_page(State(state): State<Shared>, Query(q): Query<Expired>, headers: HeaderMap) -> Response {
     if state.auth.is_parent(&headers) {
         return Redirect::to("/parent").into_response();
     }
-    Html(views::parent_login(None)).into_response()
+    Html(views::parent_login(q.expire.is_some().then_some(EXPIRED))).into_response()
 }
 
 pub async fn parent_login(

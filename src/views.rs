@@ -1,6 +1,8 @@
 //! Pages HTML (sans moteur de gabarits : HTML échappé à la main). Formulaires classiques,
 //! pensés pour le téléphone : gros boutons, barre d'onglets en bas.
 
+use chrono::Datelike;
+
 use crate::db::{Goal, Move, Pot, Settings};
 use crate::lessons::{Lesson, LESSONS};
 use crate::plant;
@@ -115,7 +117,7 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("trop") => "Tu n'as pas assez d'argent pour ça.",
         Some("montant") => "Le montant n'est pas valide. Exemple : 2,50",
         Some("nom") => "Donne un nom à ton objectif.",
-        Some("verse") => "Versement enregistré.",
+        Some("verse") => "Versement enregistré ✅ Il est arrivé dans « à ranger » : c'est elle qui le range ensuite dans ses pots.",
         Some("reglages") => "Réglages enregistrés.",
         Some("lecon") => "Une leçon de plus est débloquée.",
         Some("annule") => "Mouvement annulé.",
@@ -707,6 +709,16 @@ pub fn history_page(moves: &[Move]) -> String {
 
 // ---------- Parent ----------
 
+/// Prochain jour de versement automatique de l'argent de poche, s'il y en a un.
+pub fn next_allowance(s: &Settings) -> Option<chrono::NaiveDate> {
+    if s.allowance <= 0 {
+        return None;
+    }
+    (1..=7)
+        .map(|i| s.allowance_paid_until + chrono::Duration::days(i))
+        .find(|d| d.weekday().number_from_monday() == s.allowance_day)
+}
+
 const DAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 
 pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, msg: Option<&str>) -> String {
@@ -750,6 +762,7 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
     <input id="allowance" name="allowance" inputmode="decimal" value="{allowance}">
     <label for="day">Versé le</label>
     <select id="day" name="day">{days}</select>
+    {next_allowance}
     <label for="interest">Intérêts par mois sur le pot Épargner et les objectifs, en %</label>
     <input id="interest" name="interest" inputmode="decimal" value="{interest}">
     <p class="muted small">Un taux généreux (1 à 3 % par mois) rend l'effet visible. Versés le 1er du mois.</p>
@@ -792,6 +805,15 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
         s2 = s.split[2],
         name = esc(&s.child_name),
         allowance = euros(s.allowance).trim_end_matches(" €"),
+        next_allowance = match next_allowance(s) {
+            Some(d) => format!(
+                "<p class=\"muted small\">Prochain versement automatique : {} {} ({}). Il n'est pas versé tout de suite : pour donner de l'argent maintenant, utilise « Donner de l'argent » plus haut.</p>",
+                DAYS[d.weekday().num_days_from_monday() as usize],
+                fr_date(&d.to_string()),
+                euros(s.allowance)
+            ),
+            None => String::new(),
+        },
         interest = format!("{:.1}", s.interest_permille as f64 / 10.0).replace('.', ","),
         unlocked = unlocked.min(LESSONS.len() as i64),
         total = LESSONS.len(),

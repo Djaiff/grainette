@@ -307,3 +307,29 @@ async fn login_page_has_a_visible_enter_button_and_a_full_keyboard() {
         assert!(!page.contains("inputmode=\"numeric\""), "{path}");
     }
 }
+
+#[tokio::test]
+async fn an_expired_parent_session_says_nothing_was_saved() {
+    let st = state(true, "2026-12-18"); // un vendredi
+    let r = router(st.clone());
+    let child = login(&r, CHILD).await;
+    // Formulaire de versement envoyé sans session parent (expirée) : pas enregistré, et on le dit.
+    let (_, h, _) = send(&r, post("/parent/verser", &child, "kind=cadeau&amount=10")).await;
+    assert_eq!(location(&h), "/parent/login?expire=1");
+    let (_, _, page) = send(&r, get("/parent/login?expire=1", &child)).await;
+    assert!(page.contains("rien n&#39;a été enregistré"));
+    assert_eq!(db::pots(&st.conn()).unwrap(), [0, 0, 0, 0]);
+
+    // Avec le code parent, le versement passe et arrive « à ranger ».
+    let parent = login(&r, PARENT).await;
+    let (_, h, _) = send(&r, post("/parent/verser", &parent, "kind=cadeau&amount=10%2C50&label=Test")).await;
+    assert_eq!(location(&h), "/parent?m=verse");
+    assert_eq!(db::pots(&st.conn()).unwrap(), [1050, 0, 0, 0]);
+    let (_, _, page) = send(&r, get("/parent?m=verse", &parent)).await;
+    assert!(page.contains("Versement enregistré"));
+
+    // L'argent de poche n'est versé que le jour choisi : la page le dit.
+    send(&r, post("/parent/reglages", &parent, "name=R&allowance=1&day=6&interest=2")).await;
+    let (_, _, page) = send(&r, get("/parent", &parent)).await;
+    assert!(page.contains("Prochain versement automatique : samedi 19/12/2026 (1 €)"), "{page}");
+}
