@@ -215,3 +215,16 @@ fieldset.seg input:focus-visible + span { outline: 3px solid var(--accent); }
 form.split { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; align-items: end; }
 form.split label { margin: 0; font-size: .85rem; }
 form.split .btn { grid-column: 1 / -1; }
+
+/* Fusées */
+.rocket .price { margin-left: auto; text-align: right; display: flex; flex-direction: column; }
+.rocket .price b { font-size: 1.2rem; font-variant-numeric: tabular-nums; }
+.rocket .price small { font-size: .78rem; color: var(--muted); }
+.chart { display: block; width: 100%; height: auto; margin: .3rem 0; }
+.chart .line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.chart .grid { stroke: var(--line); stroke-width: 1; }
+.chart .axis { fill: var(--muted); font-size: 10px; }
+.chart .end { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
+.chart .hit { fill: transparent; }
+.chart .hit:hover { fill: var(--accent); fill-opacity: .25; }
+dl.facts.mine { grid-template-columns: repeat(3, 1fr); }

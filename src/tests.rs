@@ -236,3 +236,28 @@ async fn investing_in_a_weekly_project() {
     let (_, h, _) = send(&r, post("/investir/projets/1", "", "amount=1")).await;
     assert_eq!(location(&h), "/investir");
 }
+
+#[tokio::test]
+async fn rockets_buy_and_sell() {
+    let st = state(false, "2027-01-04");
+    let r = router(st.clone());
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=10")).await;
+    send(&r, post("/ranger", "", "all=epargner")).await;
+    let (_, _, page) = send(&r, get("/investir", "")).await;
+    assert_eq!(page.matches("<svg class=\"chart\"").count(), 3);
+    assert!(page.contains("la moitié, voire plus") && page.contains("ne mets pas tout dans la même fusée"));
+
+    let (_, h, _) = send(&r, post("/investir/fusees/0/acheter", "", "amount=11")).await;
+    assert_eq!(location(&h), "/investir?m=trop#fusee0");
+    let (_, h, _) = send(&r, post("/investir/fusees/0/acheter", "", "amount=6")).await;
+    assert_eq!(location(&h), "/investir?m=investi#fusee0");
+    let (_, _, page) = send(&r, get("/investir", "")).await;
+    assert!(page.contains("J&#39;ai mis") || page.contains("J'ai mis"));
+    let (_, h, _) = send(&r, post("/investir/fusees/0/recuperer", "", "amount=7")).await;
+    assert_eq!(location(&h), "/investir?m=pasautant#fusee0");
+    let (_, h, _) = send(&r, post("/investir/fusees/0/recuperer", "", "all=1")).await;
+    assert_eq!(location(&h), "/investir?m=recupere#fusee0");
+    assert_eq!(db::pot(&st.conn(), db::Pot::Epargner).unwrap(), 1000, "même jour, même prix");
+    let (_, _, hist) = send(&r, get("/historique", "")).await;
+    assert!(hist.contains("Investi dans une fusée") && hist.contains("🐢 Tortue"));
+}

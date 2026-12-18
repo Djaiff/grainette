@@ -8,6 +8,7 @@ mod lessons;
 mod plant;
 mod projects;
 mod rng;
+mod rockets;
 mod views;
 
 use std::{
@@ -296,15 +297,17 @@ async fn invest_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let mut conn = st.conn();
     let s = refresh(&mut conn, today)?;
     let week = projects::week_of(today);
+    let savings = db::pot(&conn, db::Pot::Epargner)?;
+    let rockets = rockets::views(&conn, s.seed, rockets::origin(s.start), today)?;
     html(invest::page(invest::Invest {
         on: s.invest_on,
         today,
-        savings: db::pot(&conn, db::Pot::Epargner)?,
+        savings,
         offers: &projects::offers(s.seed, week),
         this_week: &projects::bets_of_week(&conn, week)?,
         running: &projects::running(&conn)?,
         results: &projects::results(&conn, 6)?,
-        rockets: String::new(),
+        rockets: invest::rockets_section(&rockets, savings),
         msg: msg(&q),
     }))
 }
@@ -322,6 +325,50 @@ async fn project_bet(State(st): State<Shared>, Path(slot): Path<i64>, Form(f): F
         Err(projects::BetError::NotEnough) => to("/investir", "trop"),
         Err(projects::BetError::AlreadyBet) => to("/investir", "deja"),
         Err(projects::BetError::Closed) => Ok(StatusCode::BAD_REQUEST.into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct TradeForm {
+    #[serde(default)]
+    amount: String,
+    #[serde(default)]
+    all: String,
+}
+
+async fn rocket_trade(State(st): State<Shared>, Path((k, action)): Path<(usize, String)>, Form(f): Form<TradeForm>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    let s = refresh(&mut conn, today)?;
+    if !s.invest_on || k >= rockets::ROCKETS.len() {
+        return Ok(Redirect::to("/investir").into_response());
+    }
+    let origin = rockets::origin(s.start);
+    let back = format!("/investir#fusee{k}");
+    let flash = |m: &str| Ok(Redirect::to(&format!("/investir?m={m}#fusee{k}")).into_response());
+    match action.as_str() {
+        "acheter" => {
+            let Some(amount) = views::parse_euros(&f.amount) else { return flash("montant") };
+            match rockets::buy(&mut conn, s.seed, origin, today, k, amount)? {
+                Ok(()) => flash("investi"),
+                Err(_) => flash("trop"),
+            }
+        }
+        "recuperer" => {
+            let amount = if f.all == "1" {
+                None
+            } else {
+                match views::parse_euros(&f.amount) {
+                    Some(a) => Some(a),
+                    None => return flash("montant"),
+                }
+            };
+            match rockets::sell(&mut conn, s.seed, origin, today, k, amount)? {
+                Ok(_) => flash("recupere"),
+                Err(_) => flash("pasautant"),
+            }
+        }
+        _ => Ok(Redirect::to(&back).into_response()),
     }
 }
 
@@ -474,6 +521,7 @@ fn app(state: Shared) -> Router {
         .route("/historique", get(history))
         .route("/investir", get(invest_page))
         .route("/investir/projets/{slot}", post(project_bet))
+        .route("/investir/fusees/{k}/{action}", post(rocket_trade))
         .route("/parent/investir", post(parent_invest))
         .route("/parent/repartition", post(parent_split))
         .route("/parent", get(parent_page))

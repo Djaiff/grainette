@@ -124,10 +124,13 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("tag") => "Dis-nous si c'était un besoin ou une envie.",
         Some("cent") => "La répartition doit faire 100 % en tout.",
         Some("impossible") => "Impossible d'annuler : un pot ou un objectif passerait sous zéro.",
+        Some("investi") => "C'est investi ! Ça peut monter ou descendre : patience.",
+        Some("recupere") => "L'argent est revenu dans ton pot Épargner.",
+        Some("pasautant") => "Ta fusée ne vaut pas autant.",
         Some("deja") => "Tu as déjà misé sur ce projet cette semaine.",
         _ => return String::new(),
     };
-    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "tag" | "cent" | "impossible"));
+    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "pasautant" | "tag" | "cent" | "impossible"));
     format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
 }
 
@@ -587,6 +590,8 @@ fn kind_label(k: &str) -> &'static str {
         "tri" => "Rangement",
         "mise" => "Mise sur un projet",
         "gain" => "Résultat d'un projet",
+        "investi" => "Investi dans une fusée",
+        "recupere" => "Récupéré d'une fusée",
         _ => "?",
     }
 }
@@ -596,8 +601,8 @@ fn signed(m: &Move) -> (String, &'static str) {
     match m.kind.as_str() {
         "poche" | "cadeau" | "interets" => (format!("+{}", euros(m.amount)), "pos"),
         "ajustement" if m.amount >= 0 => (format!("+{}", euros(m.amount)), "pos"),
-        "gain" => (format!("+{}", euros(m.amount)), "pos"),
-        "depense" | "achat" | "ajustement" | "mise" => (format!("-{}", euros(m.amount.abs())), "neg"),
+        "gain" | "recupere" => (format!("+{}", euros(m.amount)), "pos"),
+        "depense" | "achat" | "ajustement" | "mise" | "investi" => (format!("-{}", euros(m.amount.abs())), "neg"),
         _ => (euros(m.amount), "muted"),
     }
 }
