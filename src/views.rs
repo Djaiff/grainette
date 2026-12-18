@@ -173,6 +173,9 @@ pub struct Home<'a> {
     pub settings: &'a Settings,
     /// Soldes des pots, dans l'ordre de Pot::ALL.
     pub pots: [i64; 4],
+    /// Valeur des placements (fusées et mises en cours) et résultat depuis le début.
+    pub invested: i64,
+    pub invest_result: i64,
     pub goals: &'a [Goal],
     pub month: (i64, i64, i64),
     pub lesson: Option<&'a Lesson>,
@@ -252,6 +255,7 @@ pub fn home(h: Home) -> String {
   <div class="money">{wallet}</div>
   {to_sort}
   {pots}
+  {total}
   <div class="actions">
     <a class="btn btn-big" href="/depense">💸 J'ai dépensé</a>
     <a class="btn btn-big btn-primary" href="/objectifs">🌱 Je mets de côté</a>
@@ -278,6 +282,7 @@ pub fn home(h: Home) -> String {
         notice = notice(h.msg),
         wallet = euros(h.pots.iter().sum()),
         to_sort = to_sort(h.pots[0]),
+        total = total_line(h.pots.iter().sum(), goals.iter().map(|g| g.saved).sum(), h.invested, h.invest_result),
         pots = pots_grid(&h.pots),
         plant = plant::svg(p, 120, &plant_caption),
         received = euros(received),
@@ -285,6 +290,30 @@ pub fn home(h: Home) -> String {
         interest = euros(interest),
     );
     layout("Accueil", "Accueil", &body)
+}
+
+/// Tout ce qu'elle possède : pots, objectifs, placements (avec leur résultat).
+fn total_line(pots: i64, goals: i64, invested: i64, result: i64) -> String {
+    if goals == 0 && invested == 0 && result == 0 {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    if goals > 0 {
+        parts.push(format!("🎯 objectifs {}", euros(goals)));
+    }
+    if invested > 0 || result != 0 {
+        let r = match result {
+            0 => String::new(),
+            r if r > 0 => format!(" <span class=\"pos\">(+{} depuis le début)</span>", euros(r)),
+            r => format!(" <span class=\"neg\">(−{} depuis le début)</span>", euros(-r)),
+        };
+        parts.push(format!("<a href=\"/investir\">📈 placements {}</a>{r}", euros(invested)));
+    }
+    format!(
+        r#"<p class="total">En tout : <b>{}</b><br><small>{}</small></p>"#,
+        euros(pots + goals + invested),
+        parts.join(" · ")
+    )
 }
 
 fn to_sort(amount: i64) -> String {

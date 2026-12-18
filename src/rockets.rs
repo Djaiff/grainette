@@ -133,6 +133,17 @@ pub fn holdings(conn: &Connection) -> Result<[Holding; 3]> {
     Ok(out)
 }
 
+/// Total investi et total récupéré dans les fusées, depuis le début.
+pub fn traded(conn: &Connection) -> Result<(i64, i64)> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN kind = 'investi' THEN amount END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'recupere' THEN amount END), 0)
+         FROM moves WHERE kind IN ('investi', 'recupere')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
 /// Valeur en centimes de parts à un prix donné.
 pub fn value(units: f64, price: f64) -> i64 {
     (units * price * 100.0).round() as i64

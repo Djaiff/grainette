@@ -107,9 +107,15 @@ async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let mut conn = st.conn();
     let s = refresh(&mut conn, today)?;
     let goals = db::goals(&conn)?;
+    // Placements : fusées au prix du jour et mises en cours ; résultat depuis le début.
+    let worth: i64 = rockets::views(&conn, s.seed, rockets::origin(s.start), today)?.iter().map(|v| v.worth).sum();
+    let (put_in, taken_out) = rockets::traded(&conn)?;
+    let (running, staked, returned) = projects::totals(&conn)?;
     html(views::home(views::Home {
         settings: &s,
         pots: db::pots(&conn)?,
+        invested: worth + running,
+        invest_result: (taken_out + worth - put_in) + (returned - staked),
         goals: &goals,
         month: db::month_summary(&conn, today)?,
         lesson: lesson_of_week(&conn, &s, today)?,

@@ -276,6 +276,12 @@ async fn rockets_buy_and_sell() {
     assert_eq!(db::pot(&st.conn(), db::Pot::Epargner).unwrap(), 1000, "même jour, même prix");
     let (_, _, hist) = send(&r, get("/historique", "")).await;
     assert!(hist.contains("Investi dans une fusée") && hist.contains("🐢 Tortue"));
+
+    // Le total de l'accueil compte les placements.
+    send(&r, post("/investir/fusees/1/acheter", "", "amount=3")).await;
+    send(&r, post("/investir/projets/0", "", "amount=2")).await;
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(home.contains("En tout : <b>10 €</b>") && home.contains("placements 5 €"), "{home}");
 }
 
 #[tokio::test]

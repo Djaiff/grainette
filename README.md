@@ -6,22 +6,41 @@ petite leçon par semaine avec un quiz.
 
 ## Ce que fait l'enfant
 
-- **Tirelire** : voit son argent, note ce qu'elle dépense (« besoin ou envie ? »).
-- **Objectifs** : choisit ce qu'elle veut (un vélo, un livre…), met de l'argent de côté,
-  voit la jauge monter et le nombre de semaines restantes. Sa plante grandit et fleurit
-  quand l'objectif est atteint. L'argent mis de côté rapporte des **intérêts** chaque mois.
-- **Leçons** : 12 leçons courtes, une nouvelle chaque semaine : d'où vient l'argent,
-  besoin ou envie, épargne, objectif, comparer les prix, publicité, intérêts, effet boule
-  de neige, partager son argent, emprunter, argent dans les jeux et arnaques, entreprises
-  et actions. Chaque leçon a une chose à essayer et une question.
-- **Historique** de tous les mouvements.
+- **Trois pots** : l'argent reçu arrive « à ranger » ; elle le répartit entre Dépenser,
+  Épargner et Partager (répartition conseillée par le parent, modifiable, aperçu en
+  direct), ou met tout dans un seul pot. Chaque dépense est notée « besoin » ou « envie ».
+- **Objectifs** : choisit ce qu'elle veut (un vélo, un livre…), y met de l'argent du pot
+  Épargner, voit la jauge monter et le nombre de semaines restantes. Sa plante grandit et
+  fleurit quand l'objectif est atteint. Le pot Épargner et les objectifs rapportent des
+  **intérêts** chaque mois.
+- **Machine à futur** : « si je mets 2 € par semaine pendant un an, j'aurai… », avec la
+  part offerte par les intérêts (barres bleu / doré).
+- **Investir** (argent fictif, tiré côté serveur, impossible à rejouer) :
+  - chaque lundi, trois entreprises inventées (prudente, équilibrée, audacieuse) présentent
+    un projet avec gain estimé, perte possible et chances sur 10. Une mise par projet,
+    prise sur le pot Épargner, bloquée 1 à 3 semaines ; puis le résultat, l'histoire de
+    l'entreprise et « Ce qu'on retient » ;
+  - trois fusées (Tortue, Comète, Supernova) dont le prix change chaque jour, avec leur
+    courbe sur 30 jours, « J'ai mis / Ça vaut / Résultat », achat et revente.
+  Les risques et les pertes possibles sont toujours affichés avant de miser.
+- **Leçons** : 15 leçons courtes, une nouvelle chaque semaine : d'où vient l'argent,
+  besoin ou envie, épargne, objectif, risque, diversification, comparer les prix,
+  publicité, intérêts, effet boule de neige, partager son argent, budget, emprunter,
+  argent dans les jeux et arnaques, entreprises et actions. Chaque leçon a une chose à
+  essayer et un quiz.
+- **Historique** de tous les mouvements, avec le pot et « besoin / envie ».
 
 ## Ce que fait le parent (🔒, code parent)
 
-- Verser un cadeau, de l'argent de poche en plus, ou corriger (montant négatif).
-- Régler le prénom, l'argent de poche hebdomadaire (versé automatiquement le jour choisi)
-  et le taux d'intérêt mensuel (versé le 1er du mois, sur l'argent des objectifs).
-- Débloquer la leçon suivante sans attendre, annuler un mouvement saisi par erreur.
+- Verser un cadeau ou de l'argent de poche en plus (il arrive « à ranger »), ou corriger
+  un pot (montant négatif possible).
+- Régler le prénom, l'argent de poche hebdomadaire (versé automatiquement le jour choisi),
+  le taux d'intérêt mensuel (versé le 1er du mois) et la répartition conseillée entre les
+  pots (50 / 40 / 10 par défaut).
+- Ouvrir ou fermer l'onglet Investir. Les gains et les pertes comptent dans sa tirelire :
+  si elle gagne, au parent d'honorer la différence en vrai argent.
+- Débloquer la leçon suivante sans attendre, annuler un mouvement saisi par erreur (refusé
+  s'il ferait passer un pot sous zéro).
 
 L'espace parent se referme seul après 30 minutes. Cinq codes faux bloquent 15 minutes.
 

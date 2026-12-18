@@ -360,7 +360,8 @@ pub fn sort(conn: &mut Connection, today: NaiveDate, amounts: [i64; 3]) -> Resul
 const GOAL: &str = "CASE kind WHEN 'epargne' THEN amount WHEN 'interets' THEN amount
                     WHEN 'retrait' THEN -amount WHEN 'achat' THEN -amount ELSE 0 END";
 
-/// Total des pots (sans les objectifs ni les placements).
+/// Total des pots (sans les objectifs ni les placements). Sert aux tests.
+#[cfg(test)]
 pub fn wallet(conn: &Connection) -> Result<i64> {
     conn.query_row(&format!("SELECT COALESCE(SUM({WALLET}), 0) FROM moves"), [], |r| r.get(0))
 }
