@@ -1,0 +1,18 @@
+[package]
+name = "grainette"
+version = "0.1.0"
+edition = "2021"
+description = "Grainette : tirelire et leçons d'argent pour enfant (Axum + htmx, SQLite)"
+publish = false
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+argon2 = "0.6.0"
+getrandom = "0.4.4"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "std"] }
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }

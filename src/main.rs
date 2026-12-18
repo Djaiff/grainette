@@ -1,0 +1,441 @@
+//! Grainette : tirelire, objectifs d'épargne et petites leçons d'argent pour enfant.
+//! Serveur web local (Axum), base SQLite, pages pensées pour le téléphone.
+
+mod auth;
+mod db;
+mod lessons;
+mod plant;
+mod views;
+
+use std::{
+    env,
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    extract::{Path, Query, State},
+    http::{header, StatusCode},
+    response::{Html, IntoResponse, Redirect, Response},
+    routing::{get, post},
+    Form, Router,
+};
+use chrono::{Local, NaiveDate};
+use rusqlite::Connection;
+use serde::Deserialize;
+
+pub struct AppState {
+    db: Mutex<Connection>,
+    auth: auth::Auth,
+    /// Date du jour imposée (tests) ; sinon la date locale.
+    today: Option<NaiveDate>,
+}
+
+pub type Shared = Arc<AppState>;
+
+impl AppState {
+    fn today(&self) -> NaiveDate {
+        self.today.unwrap_or_else(|| Local::now().date_naive())
+    }
+    fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
+        self.db.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+struct AppError;
+
+impl IntoResponse for AppError {
+    fn into_response(self) -> Response {
+        (StatusCode::INTERNAL_SERVER_ERROR, "Erreur de la base de données").into_response()
+    }
+}
+
+impl From<rusqlite::Error> for AppError {
+    fn from(e: rusqlite::Error) -> Self {
+        eprintln!("erreur SQLite : {e}");
+        AppError
+    }
+}
+
+type Page = Result<Response, AppError>;
+
+fn html(s: String) -> Page {
+    Ok(Html(s).into_response())
+}
+
+fn to(path: &str, msg: &str) -> Page {
+    Ok(Redirect::to(&format!("{path}?m={msg}")).into_response())
+}
+
+#[derive(Deserialize)]
+struct Msg {
+    m: Option<String>,
+}
+
+/// Messages connus seulement (le texte affiché vient de views::notice).
+fn msg(q: &Msg) -> Option<&str> {
+    q.m.as_deref().filter(|m| m.len() < 20)
+}
+
+// ---------- Pages de l'enfant ----------
+
+/// Leçon de la semaine : la première débloquée et pas encore réussie.
+fn lesson_of_week(conn: &Connection, s: &db::Settings, today: NaiveDate) -> rusqlite::Result<Option<(usize, &'static lessons::Lesson)>> {
+    let unlocked = db::lessons_unlocked(s, today);
+    let done = db::lessons_done(conn)?;
+    Ok(lessons::LESSONS
+        .iter()
+        .enumerate()
+        .take(unlocked.max(0) as usize)
+        .find(|(i, _)| !done.iter().any(|(k, ok)| *k == *i as i64 + 1 && *ok)))
+}
+
+async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    db::catch_up(&mut conn, today)?;
+    let s = db::settings(&conn, today)?;
+    let goals = db::goals(&conn)?;
+    html(views::home(views::Home {
+        settings: &s,
+        wallet: db::wallet(&conn)?,
+        goals: &goals,
+        month: db::month_summary(&conn, today)?,
+        lesson: lesson_of_week(&conn, &s, today)?,
+        msg: msg(&q),
+    }))
+}
+
+async fn spend_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
+    let wallet = db::wallet(&st.conn())?;
+    html(views::spend_page(wallet, msg(&q)))
+}
+
+#[derive(Deserialize)]
+struct AmountForm {
+    amount: String,
+    #[serde(default)]
+    label: String,
+}
+
+fn clean(s: &str, max: usize) -> String {
+    s.trim().chars().filter(|c| !c.is_control()).take(max).collect()
+}
+
+async fn spend(State(st): State<Shared>, Form(f): Form<AmountForm>) -> Page {
+    let Some(amount) = views::parse_euros(&f.amount) else { return to("/depense", "montant") };
+    let conn = st.conn();
+    if amount > db::wallet(&conn)? {
+        return to("/depense", "trop");
+    }
+    db::add_move(&conn, st.today(), "depense", amount, &clean(&f.label, 60), None, "enfant")?;
+    to("/", "depense")
+}
+
+async fn goals_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    db::catch_up(&mut conn, today)?;
+    let s = db::settings(&conn, today)?;
+    html(views::goals_page(&db::goals(&conn)?, db::wallet(&conn)?, &s, msg(&q)))
+}
+
+#[derive(Deserialize)]
+struct NewGoal {
+    name: String,
+    #[serde(default)]
+    icon: String,
+    target: String,
+}
+
+async fn new_goal(State(st): State<Shared>, Form(f): Form<NewGoal>) -> Page {
+    let name = clean(&f.name, 40);
+    if name.is_empty() {
+        return to("/objectifs", "nom");
+    }
+    let Some(target) = views::parse_euros(&f.target) else { return to("/objectifs", "montant") };
+    let icon = if views::ICONS.contains(&f.icon.as_str()) { f.icon.as_str() } else { views::ICONS[0] };
+    db::add_goal(&st.conn(), &name, icon, target)?;
+    to("/objectifs", "objectif")
+}
+
+#[derive(Deserialize)]
+struct OptAmount {
+    #[serde(default)]
+    amount: String,
+}
+
+async fn goal_action(State(st): State<Shared>, Path((id, action)): Path<(i64, String)>, Form(f): Form<OptAmount>) -> Page {
+    let today = st.today();
+    let conn = st.conn();
+    let Some(g) = db::goal(&conn, id)?.filter(|g| g.done_at.is_none()) else {
+        return Ok(StatusCode::NOT_FOUND.into_response());
+    };
+    match action.as_str() {
+        "epargne" | "retrait" => {
+            let Some(amount) = views::parse_euros(&f.amount) else { return to("/objectifs", "montant") };
+            let available = if action == "epargne" { db::wallet(&conn)? } else { g.saved };
+            if amount > available {
+                return to("/objectifs", "trop");
+            }
+            db::add_move(&conn, today, &action, amount, "", Some(id), "enfant")?;
+            to("/objectifs", &action)
+        }
+        "achete" if g.saved >= g.target => {
+            db::complete_goal(&conn, id, today)?;
+            to("/objectifs", "achete")
+        }
+        "abandon" => {
+            db::drop_goal(&conn, id, today)?;
+            to("/objectifs", "abandon")
+        }
+        _ => Ok(StatusCode::BAD_REQUEST.into_response()),
+    }
+}
+
+async fn lessons_page(State(st): State<Shared>) -> Page {
+    let today = st.today();
+    let conn = st.conn();
+    let s = db::settings(&conn, today)?;
+    let since = (today - s.start).num_days().max(0);
+    html(views::lessons_page(db::lessons_unlocked(&s, today), &db::lessons_done(&conn)?, 7 - since % 7))
+}
+
+fn unlocked_lesson(st: &Shared, n: usize) -> Result<Option<&'static lessons::Lesson>, AppError> {
+    let today = st.today();
+    let s = db::settings(&st.conn(), today)?;
+    let ok = n >= 1 && n <= lessons::LESSONS.len() && n as i64 <= db::lessons_unlocked(&s, today);
+    Ok(ok.then(|| &lessons::LESSONS[n - 1]))
+}
+
+async fn lesson_page(State(st): State<Shared>, Path(n): Path<usize>) -> Page {
+    match unlocked_lesson(&st, n)? {
+        Some(l) => html(views::lesson_page(n, l, None)),
+        None => Ok(Redirect::to("/lecons").into_response()),
+    }
+}
+
+#[derive(Deserialize)]
+struct Answer {
+    answer: usize,
+}
+
+async fn lesson_answer(State(st): State<Shared>, Path(n): Path<usize>, Form(a): Form<Answer>) -> Page {
+    let Some(l) = unlocked_lesson(&st, n)? else { return Ok(Redirect::to("/lecons").into_response()) };
+    if a.answer >= l.choices.len() {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    db::mark_lesson(&st.conn(), n as i64, a.answer == l.answer)?;
+    html(views::lesson_page(n, l, Some(a.answer)))
+}
+
+async fn history(State(st): State<Shared>) -> Page {
+    html(views::history_page(&db::moves(&st.conn(), 200)?))
+}
+
+// ---------- Espace parent ----------
+
+async fn parent_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    db::catch_up(&mut conn, today)?;
+    let s = db::settings(&conn, today)?;
+    html(views::parent_page(&s, db::wallet(&conn)?, &db::moves(&conn, 50)?, db::lessons_unlocked(&s, today), msg(&q)))
+}
+
+#[derive(Deserialize)]
+struct Deposit {
+    kind: String,
+    amount: String,
+    #[serde(default)]
+    label: String,
+}
+
+async fn parent_deposit(State(st): State<Shared>, Form(f): Form<Deposit>) -> Page {
+    if !["cadeau", "poche", "ajustement"].contains(&f.kind.as_str()) {
+        return Ok(StatusCode::BAD_REQUEST.into_response());
+    }
+    let raw = f.amount.trim();
+    let (negative, raw) = match raw.strip_prefix('-') {
+        Some(r) if f.kind == "ajustement" => (true, r),
+        _ => (false, raw),
+    };
+    let Some(mut amount) = views::parse_euros(raw) else { return to("/parent", "montant") };
+    let conn = st.conn();
+    if negative {
+        if amount > db::wallet(&conn)? {
+            return to("/parent", "trop");
+        }
+        amount = -amount;
+    }
+    db::add_move(&conn, st.today(), &f.kind, amount, &clean(&f.label, 60), None, "parent")?;
+    to("/parent", "verse")
+}
+
+#[derive(Deserialize)]
+struct SettingsForm {
+    name: String,
+    allowance: String,
+    day: u32,
+    interest: String,
+}
+
+async fn parent_settings(State(st): State<Shared>, Form(f): Form<SettingsForm>) -> Page {
+    let a = f.allowance.trim().trim_end_matches('€').trim();
+    let allowance = if a.is_empty() || a == "0" { Some(0) } else { views::parse_euros(a) };
+    // Intérêts en %, une décimale, de 0 à 10 % par mois.
+    let interest = f
+        .interest
+        .trim()
+        .trim_end_matches('%')
+        .trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && (0.0..=10.0).contains(v))
+        .map(|v| (v * 10.0).round() as i64);
+    let (Some(allowance), Some(interest)) = (allowance, interest) else { return to("/parent", "montant") };
+    let conn = st.conn();
+    db::settings(&conn, st.today())?;
+    db::save_settings(&conn, &clean(&f.name, 30), allowance, f.day.clamp(1, 7), interest)?;
+    to("/parent", "reglages")
+}
+
+async fn parent_unlock(State(st): State<Shared>) -> Page {
+    db::unlock_next_lesson(&st.conn())?;
+    to("/parent", "lecon")
+}
+
+async fn parent_cancel_move(State(st): State<Shared>, Path(id): Path<i64>) -> Page {
+    db::delete_move(&st.conn(), id)?;
+    to("/parent", "annule")
+}
+
+// ---------- Fichiers statiques ----------
+
+fn asset(content_type: &'static str, body: &'static str) -> Response {
+    ([(header::CONTENT_TYPE, content_type), (header::CACHE_CONTROL, "public, max-age=86400")], body).into_response()
+}
+
+async fn static_css() -> Response {
+    asset("text/css; charset=utf-8", include_str!("../assets/app.css"))
+}
+
+async fn static_js() -> Response {
+    asset("text/javascript; charset=utf-8", include_str!("../assets/app.js"))
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+fn app(state: Shared) -> Router {
+    Router::new()
+        .route("/", get(home))
+        .route("/depense", get(spend_page).post(spend))
+        .route("/objectifs", get(goals_page).post(new_goal))
+        .route("/objectifs/{id}/{action}", post(goal_action))
+        .route("/lecons", get(lessons_page))
+        .route("/lecons/{n}", get(lesson_page).post(lesson_answer))
+        .route("/historique", get(history))
+        .route("/parent", get(parent_page))
+        .route("/parent/login", get(auth::parent_login_page).post(auth::parent_login))
+        .route("/parent/quitter", post(auth::parent_logout))
+        .route("/parent/verser", post(parent_deposit))
+        .route("/parent/reglages", post(parent_settings))
+        .route("/parent/lecon", post(parent_unlock))
+        .route("/parent/mouvements/{id}/annuler", post(parent_cancel_move))
+        .route("/login", get(auth::login_page).post(auth::login))
+        .route("/static/app.css", get(static_css))
+        .route("/static/app.js", get(static_js))
+        .route("/health", get(health))
+        .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
+        .with_state(state)
+}
+
+fn main() {
+    match env::args().nth(1).as_deref() {
+        None => serve(),
+        Some(which @ ("code-enfant" | "code-parent")) => {
+            let (label, var, min) = if which == "code-enfant" {
+                ("Code de l'enfant (4 chiffres ou plus)", "GRAINETTE_CODE_ENFANT", 4)
+            } else {
+                ("Code parent (6 caractères ou plus)", "GRAINETTE_CODE_PARENT", 6)
+            };
+            match auth::prompt_code(label, min) {
+                // Entre apostrophes : le $ de l'empreinte n'est pas interprété.
+                Ok(code) => println!("{var}='{}'", auth::hash_code(&code)),
+                Err(e) => {
+                    eprintln!("Code refusé : {e}");
+                    std::process::exit(1)
+                }
+            }
+        }
+        Some(_) => {
+            eprintln!(
+                "Usage : grainette [code-enfant | code-parent]\n\
+                 \x20 sans argument  démarre le serveur\n\
+                 \x20 code-enfant    affiche la ligne GRAINETTE_CODE_ENFANT à mettre dans .env\n\
+                 \x20 code-parent    affiche la ligne GRAINETTE_CODE_PARENT à mettre dans .env"
+            );
+            std::process::exit(2)
+        }
+    }
+}
+
+#[tokio::main]
+async fn serve() {
+    let settings = auth::Settings::load();
+    let db_path = settings.get("GRAINETTE_DB").unwrap_or_else(|| "grainette.db".into());
+    let addr: SocketAddr = settings
+        .get("GRAINETTE_BIND")
+        .unwrap_or_else(|| "127.0.0.1:8090".into())
+        .parse()
+        .expect("GRAINETTE_BIND invalide");
+    let auth = auth::Auth::new(settings.get("GRAINETTE_CODE_ENFANT"), settings.get("GRAINETTE_CODE_PARENT"))
+        .unwrap_or_else(|e| {
+            eprintln!("{e}");
+            std::process::exit(1)
+        });
+    if !addr.ip().is_loopback() && !auth.enabled() {
+        eprintln!(
+            "Refus de démarrer : l'app serait joignable depuis le réseau ({addr}) sans code.\n\
+             Mets GRAINETTE_CODE_ENFANT et GRAINETTE_CODE_PARENT dans .env (`grainette code-enfant`, `grainette code-parent`),\n\
+             ou garde GRAINETTE_BIND sur 127.0.0.1."
+        );
+        std::process::exit(1)
+    }
+    if !auth.enabled() {
+        eprintln!("Attention : pas de codes, l'app est ouverte en mode parent (accès local seulement).");
+    }
+    let mut conn = db::open(&db_path).expect("ouverture de la base SQLite");
+    let n = db::catch_up(&mut conn, Local::now().date_naive()).expect("versements automatiques");
+    if n > 0 {
+        println!("{n} versement(s) automatique(s) rattrapé(s)");
+    }
+    let state = Arc::new(AppState { db: Mutex::new(conn), auth, today: None });
+
+    // Versements automatiques toutes les heures, même si personne n'ouvre l'app.
+    let bg = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            if let Err(e) = db::catch_up(&mut bg.conn(), Local::now().date_naive()) {
+                eprintln!("versements automatiques : {e}");
+            }
+        }
+    });
+
+    let listener = tokio::net::TcpListener::bind(addr).await.expect("bind");
+    println!("Grainette écoute sur http://{addr} (base : {db_path})");
+    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .expect("serveur");
+}
+
+#[cfg(test)]
+mod tests;

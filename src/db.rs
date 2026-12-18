@@ -1,0 +1,419 @@
+//! Base SQLite : réglages, objectifs, mouvements d'argent, leçons faites.
+//! Les montants sont en centimes d'euro.
+
+use chrono::{Datelike, Duration, NaiveDate};
+use rusqlite::{params, Connection, OptionalExtension, Result};
+
+pub fn open(path: &str) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+
+         CREATE TABLE IF NOT EXISTS settings (
+             key   TEXT PRIMARY KEY,
+             value TEXT NOT NULL
+         );
+
+         CREATE TABLE IF NOT EXISTS goals (
+             id         INTEGER PRIMARY KEY,
+             name       TEXT    NOT NULL,
+             icon       TEXT    NOT NULL,
+             target     INTEGER NOT NULL CHECK (target > 0),
+             created_at TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
+             done_at    TEXT
+         );
+
+         -- kind : poche (argent de poche), cadeau, depense, epargne (tirelire -> objectif),
+         -- retrait (objectif -> tirelire), interets (vers un objectif), achat (objectif atteint, dépensé),
+         -- ajustement (correction par le parent, signée).
+         CREATE TABLE IF NOT EXISTS moves (
+             id      INTEGER PRIMARY KEY,
+             day     TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
+             kind    TEXT    NOT NULL CHECK (kind IN ('poche', 'cadeau', 'depense', 'epargne', 'retrait',
+                                                      'interets', 'achat', 'ajustement')),
+             amount  INTEGER NOT NULL,
+             label   TEXT    NOT NULL DEFAULT '',
+             goal_id INTEGER REFERENCES goals (id),
+             by      TEXT    NOT NULL DEFAULT 'enfant'
+         );
+
+         CREATE TABLE IF NOT EXISTS lessons_done (
+             lesson  INTEGER PRIMARY KEY,
+             done_at TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
+             correct INTEGER NOT NULL
+         );",
+    )?;
+    Ok(conn)
+}
+
+// ---------- Réglages ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub child_name: String,
+    /// Argent de poche versé chaque semaine (0 : aucun versement automatique).
+    pub allowance: i64,
+    /// Jour du versement, 1 = lundi … 7 = dimanche.
+    pub allowance_day: u32,
+    /// Intérêts mensuels sur l'argent des objectifs, en dixièmes de pour cent (20 = 2,0 %).
+    pub interest_permille: i64,
+    /// Premier jour d'utilisation : point de départ des leçons hebdomadaires.
+    pub start: NaiveDate,
+    /// Dernier versement d'argent de poche fait (ou date de départ des versements).
+    pub allowance_paid_until: NaiveDate,
+    /// Dernier mois (AAAA-MM) pour lequel les intérêts ont été versés.
+    pub interest_paid_month: String,
+    /// Leçons débloquées en plus par le parent.
+    pub extra_lessons: i64,
+}
+
+fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()
+}
+
+fn set(conn: &Connection, key: &str, value: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn month(d: NaiveDate) -> String {
+    format!("{:04}-{:02}", d.year(), d.month())
+}
+
+/// Lit les réglages ; les crée avec des valeurs par défaut au premier lancement.
+pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
+    let date = |k: &str| -> Result<Option<NaiveDate>> {
+        Ok(get(conn, k)?.and_then(|v| NaiveDate::parse_from_str(&v, "%Y-%m-%d").ok()))
+    };
+    let num = |k: &str, default: i64| -> Result<i64> { Ok(get(conn, k)?.and_then(|v| v.parse().ok()).unwrap_or(default)) };
+    let start = match date("start")? {
+        Some(d) => d,
+        None => {
+            set(conn, "start", &today.to_string())?;
+            today
+        }
+    };
+    let s = Settings {
+        child_name: get(conn, "child_name")?.unwrap_or_default(),
+        allowance: num("allowance", 0)?,
+        allowance_day: num("allowance_day", 6)?.clamp(1, 7) as u32,
+        interest_permille: num("interest_permille", 20)?,
+        start,
+        allowance_paid_until: date("allowance_paid_until")?.unwrap_or(today),
+        interest_paid_month: get(conn, "interest_paid_month")?.unwrap_or_else(|| month(today)),
+        extra_lessons: num("extra_lessons", 0)?,
+    };
+    if get(conn, "allowance_paid_until")?.is_none() {
+        set(conn, "allowance_paid_until", &s.allowance_paid_until.to_string())?;
+    }
+    if get(conn, "interest_paid_month")?.is_none() {
+        set(conn, "interest_paid_month", &s.interest_paid_month)?;
+    }
+    Ok(s)
+}
+
+pub fn save_settings(conn: &Connection, name: &str, allowance: i64, day: u32, interest_permille: i64) -> Result<()> {
+    set(conn, "child_name", name)?;
+    set(conn, "allowance", &allowance.to_string())?;
+    set(conn, "allowance_day", &day.to_string())?;
+    set(conn, "interest_permille", &interest_permille.to_string())?;
+    Ok(())
+}
+
+pub fn unlock_next_lesson(conn: &Connection) -> Result<()> {
+    let n: i64 = get(conn, "extra_lessons")?.and_then(|v| v.parse().ok()).unwrap_or(0);
+    set(conn, "extra_lessons", &(n + 1).to_string())
+}
+
+// ---------- Versements automatiques ----------
+
+/// Verse l'argent de poche des semaines écoulées et les intérêts des mois écoulés.
+/// Idempotent : appelé au démarrage, à chaque page et toutes les heures.
+/// Renvoie le nombre de versements faits.
+pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
+    let s = settings(conn, today)?;
+    let tx = conn.transaction()?;
+    let mut n = 0;
+
+    // Argent de poche : chaque jour J de la semaine, après la dernière date versée.
+    let mut d = s.allowance_paid_until + Duration::days(1);
+    while d <= today {
+        if s.allowance > 0 && d.weekday().number_from_monday() == s.allowance_day {
+            tx.execute(
+                "INSERT INTO moves (day, kind, amount, label, by) VALUES (?1, 'poche', ?2, 'Argent de poche', 'auto')",
+                params![d.to_string(), s.allowance],
+            )?;
+            n += 1;
+        }
+        d += Duration::days(1);
+    }
+    set(&tx, "allowance_paid_until", &today.to_string())?;
+
+    // Intérêts : le 1er de chaque mois, sur l'argent placé dans chaque objectif en cours.
+    let mut m = NaiveDate::parse_from_str(&format!("{}-01", s.interest_paid_month), "%Y-%m-%d").unwrap_or(today);
+    loop {
+        let next = m.checked_add_months(chrono::Months::new(1)).unwrap_or(today);
+        if next > today {
+            break;
+        }
+        if s.interest_permille > 0 {
+            for g in goals_at(&tx, &(next - Duration::days(1)).to_string())? {
+                if g.done_at.is_some() {
+                    continue;
+                }
+                let gain = g.saved * s.interest_permille / 1000;
+                if gain > 0 {
+                    tx.execute(
+                        "INSERT INTO moves (day, kind, amount, label, goal_id, by) VALUES (?1, 'interets', ?2, ?3, ?4, 'auto')",
+                        params![next.to_string(), gain, format!("Intérêts de {}", month_name(m)), g.id],
+                    )?;
+                    n += 1;
+                }
+            }
+        }
+        set(&tx, "interest_paid_month", &month(next))?;
+        m = next;
+    }
+    tx.commit()?;
+    Ok(n)
+}
+
+pub fn month_name(d: NaiveDate) -> &'static str {
+    [
+        "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
+        "novembre", "décembre",
+    ][d.month0() as usize]
+}
+
+// ---------- Argent ----------
+
+/// Effet d'un mouvement sur la tirelire (argent disponible).
+const WALLET: &str = "CASE kind WHEN 'poche' THEN amount WHEN 'cadeau' THEN amount WHEN 'ajustement' THEN amount
+                      WHEN 'depense' THEN -amount WHEN 'epargne' THEN -amount WHEN 'retrait' THEN amount
+                      ELSE 0 END";
+/// Effet d'un mouvement sur l'objectif lié.
+const GOAL: &str = "CASE kind WHEN 'epargne' THEN amount WHEN 'interets' THEN amount
+                    WHEN 'retrait' THEN -amount WHEN 'achat' THEN -amount ELSE 0 END";
+
+pub fn wallet(conn: &Connection) -> Result<i64> {
+    conn.query_row(&format!("SELECT COALESCE(SUM({WALLET}), 0) FROM moves"), [], |r| r.get(0))
+}
+
+#[derive(Debug, Clone)]
+pub struct Goal {
+    pub id: i64,
+    pub name: String,
+    pub icon: String,
+    pub target: i64,
+    pub saved: i64,
+    pub interest: i64,
+    pub done_at: Option<String>,
+}
+
+fn goals_at(conn: &Connection, until_day: &str) -> Result<Vec<Goal>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT g.id, g.name, g.icon, g.target,
+                COALESCE((SELECT SUM({GOAL}) FROM moves m WHERE m.goal_id = g.id AND m.day <= ?1), 0),
+                COALESCE((SELECT SUM(amount) FROM moves m WHERE m.goal_id = g.id AND kind = 'interets' AND m.day <= ?1), 0),
+                g.done_at
+         FROM goals g ORDER BY g.done_at IS NOT NULL, g.id"
+    ))?;
+    let rows = stmt.query_map([until_day], |r| {
+        Ok(Goal {
+            id: r.get(0)?,
+            name: r.get(1)?,
+            icon: r.get(2)?,
+            target: r.get(3)?,
+            saved: r.get(4)?,
+            interest: r.get(5)?,
+            done_at: r.get(6)?,
+        })
+    })?;
+    rows.collect()
+}
+
+pub fn goals(conn: &Connection) -> Result<Vec<Goal>> {
+    goals_at(conn, "9999-12-31")
+}
+
+pub fn goal(conn: &Connection, id: i64) -> Result<Option<Goal>> {
+    Ok(goals(conn)?.into_iter().find(|g| g.id == id))
+}
+
+pub fn add_goal(conn: &Connection, name: &str, icon: &str, target: i64) -> Result<i64> {
+    conn.execute("INSERT INTO goals (name, icon, target) VALUES (?1, ?2, ?3)", params![name, icon, target])?;
+    Ok(conn.last_insert_rowid())
+}
+
+/// Objectif atteint et acheté : l'argent épargné sort de l'objectif.
+pub fn complete_goal(conn: &Connection, id: i64, today: NaiveDate) -> Result<()> {
+    if let Some(g) = goal(conn, id)? {
+        if g.saved > 0 {
+            conn.execute(
+                "INSERT INTO moves (day, kind, amount, label, goal_id) VALUES (?1, 'achat', ?2, ?3, ?4)",
+                params![today.to_string(), g.saved, format!("{} {}", g.icon, g.name), id],
+            )?;
+        }
+        conn.execute("UPDATE goals SET done_at = ?2 WHERE id = ?1", params![id, today.to_string()])?;
+    }
+    Ok(())
+}
+
+/// Abandon d'un objectif : l'argent revient dans la tirelire.
+pub fn drop_goal(conn: &Connection, id: i64, today: NaiveDate) -> Result<()> {
+    if let Some(g) = goal(conn, id)? {
+        if g.saved > 0 {
+            add_move(conn, today, "retrait", g.saved, &format!("{} {} abandonné", g.icon, g.name), Some(id), "enfant")?;
+        }
+        conn.execute("UPDATE goals SET done_at = 'abandonne' WHERE id = ?1", [id])?;
+    }
+    Ok(())
+}
+
+pub fn add_move(
+    conn: &Connection,
+    today: NaiveDate,
+    kind: &str,
+    amount: i64,
+    label: &str,
+    goal_id: Option<i64>,
+    by: &str,
+) -> Result<i64> {
+    conn.execute(
+        "INSERT INTO moves (day, kind, amount, label, goal_id, by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![today.to_string(), kind, amount, label, goal_id, by],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+#[derive(Debug, Clone)]
+pub struct Move {
+    pub id: i64,
+    pub day: String,
+    pub kind: String,
+    pub amount: i64,
+    pub label: String,
+    pub goal: Option<String>,
+}
+
+pub fn moves(conn: &Connection, limit: i64) -> Result<Vec<Move>> {
+    let mut stmt = conn.prepare(
+        "SELECT m.id, m.day, m.kind, m.amount, m.label, g.icon || ' ' || g.name
+         FROM moves m LEFT JOIN goals g ON g.id = m.goal_id
+         ORDER BY m.day DESC, m.id DESC LIMIT ?1",
+    )?;
+    let rows = stmt.query_map([limit], |r| {
+        Ok(Move { id: r.get(0)?, day: r.get(1)?, kind: r.get(2)?, amount: r.get(3)?, label: r.get(4)?, goal: r.get(5)? })
+    })?;
+    rows.collect()
+}
+
+/// Le parent annule un mouvement saisi par erreur (pas les versements d'un objectif terminé).
+pub fn delete_move(conn: &Connection, id: i64) -> Result<bool> {
+    Ok(conn.execute("DELETE FROM moves WHERE id = ?1 AND kind <> 'achat'", [id])? == 1)
+}
+
+/// Total dépensé et reçu ce mois-ci.
+pub fn month_summary(conn: &Connection, today: NaiveDate) -> Result<(i64, i64, i64)> {
+    conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN kind IN ('poche', 'cadeau') THEN amount END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'depense' THEN amount END), 0),
+                COALESCE(SUM(CASE WHEN kind = 'interets' THEN amount END), 0)
+         FROM moves WHERE substr(day, 1, 7) = ?1",
+        [month(today)],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )
+}
+
+// ---------- Leçons ----------
+
+pub fn lessons_done(conn: &Connection) -> Result<Vec<(i64, bool)>> {
+    let mut stmt = conn.prepare("SELECT lesson, correct FROM lessons_done ORDER BY lesson")?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)))?;
+    rows.collect()
+}
+
+pub fn mark_lesson(conn: &Connection, lesson: i64, correct: bool) -> Result<()> {
+    conn.execute(
+        "INSERT INTO lessons_done (lesson, correct) VALUES (?1, ?2)
+         ON CONFLICT (lesson) DO UPDATE SET correct = MAX(correct, excluded.correct)",
+        params![lesson, correct as i64],
+    )?;
+    Ok(())
+}
+
+/// Nombre de leçons débloquées : une par semaine depuis le départ, plus celles offertes par le parent.
+pub fn lessons_unlocked(s: &Settings, today: NaiveDate) -> i64 {
+    (today - s.start).num_days().max(0) / 7 + 1 + s.extra_lessons
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn allowance_and_interest_catch_up_once() {
+        let mut c = open(":memory:").unwrap();
+        // Départ un lundi 2027-01-04 ; argent de poche 5 € le samedi ; 2 % par mois.
+        settings(&c, d("2027-01-04")).unwrap();
+        save_settings(&c, "Léa", 500, 6, 20).unwrap();
+        assert_eq!(catch_up(&mut c, d("2027-01-04")).unwrap(), 0);
+        assert_eq!(catch_up(&mut c, d("2027-01-16")).unwrap(), 2); // samedis 9 et 16
+        assert_eq!(catch_up(&mut c, d("2027-01-16")).unwrap(), 0);
+        assert_eq!(wallet(&c).unwrap(), 1000);
+
+        let g = add_goal(&c, "Vélo", "🚲", 10_000).unwrap();
+        add_move(&c, d("2027-01-20"), "epargne", 800, "", Some(g), "enfant").unwrap();
+        add_move(&c, d("2027-01-21"), "depense", 150, "Bonbons", None, "enfant").unwrap();
+        assert_eq!(wallet(&c).unwrap(), 50);
+
+        // 1er février : 2 % de 8 € = 16 centimes ; plus les samedis 23 et 30 janvier.
+        assert_eq!(catch_up(&mut c, d("2027-02-01")).unwrap(), 3);
+        let g1 = goal(&c, g).unwrap().unwrap();
+        assert_eq!((g1.saved, g1.interest), (816, 16));
+        assert_eq!(wallet(&c).unwrap(), 1050);
+
+        // Deux mois d'absence : les deux mois d'intérêts sont versés, composés.
+        catch_up(&mut c, d("2027-04-01")).unwrap();
+        let g2 = goal(&c, g).unwrap().unwrap();
+        assert_eq!(g2.saved, 816 + 16 + 16);
+
+        complete_goal(&c, g, d("2027-04-02")).unwrap();
+        let g3 = goal(&c, g).unwrap().unwrap();
+        assert_eq!(g3.saved, 0);
+        assert!(g3.done_at.is_some());
+        let (_, spent, _) = month_summary(&c, d("2027-01-31")).unwrap();
+        assert_eq!(spent, 150);
+    }
+
+    #[test]
+    fn dropping_a_goal_gives_the_money_back() {
+        let c = open(":memory:").unwrap();
+        settings(&c, d("2027-01-04")).unwrap();
+        add_move(&c, d("2027-01-04"), "cadeau", 2000, "Mamie", None, "parent").unwrap();
+        let g = add_goal(&c, "Livre", "📚", 1500).unwrap();
+        add_move(&c, d("2027-01-05"), "epargne", 1200, "", Some(g), "enfant").unwrap();
+        assert_eq!(wallet(&c).unwrap(), 800);
+        drop_goal(&c, g, d("2027-01-06")).unwrap();
+        assert_eq!(wallet(&c).unwrap(), 2000);
+    }
+
+    #[test]
+    fn lessons_unlock_weekly() {
+        let c = open(":memory:").unwrap();
+        let s = settings(&c, d("2027-01-04")).unwrap();
+        assert_eq!(lessons_unlocked(&s, d("2027-01-04")), 1);
+        assert_eq!(lessons_unlocked(&s, d("2027-01-11")), 2);
+        unlock_next_lesson(&c).unwrap();
+        let s = settings(&c, d("2027-01-04")).unwrap();
+        assert_eq!(lessons_unlocked(&s, d("2027-01-04")), 2);
+    }
+}

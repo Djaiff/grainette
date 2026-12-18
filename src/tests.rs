@@ -1,0 +1,191 @@
+//! Tests de l'application : codes, parcours de l'enfant, espace parent.
+
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use argon2::{password_hash::CustomizedPasswordHasher, Argon2, Params};
+use axum::{
+    body::Body,
+    extract::connect_info::MockConnectInfo,
+    http::{header, HeaderMap, Request, StatusCode},
+    Router,
+};
+use chrono::NaiveDate;
+use tower::ServiceExt;
+
+use crate::{app, auth, db, AppState};
+
+const CHILD: &str = "1234";
+const PARENT: &str = "parent-987";
+
+fn cheap_hash(code: &str) -> String {
+    Argon2::default()
+        .hash_password_with_params(code.as_bytes(), b"selselselselsel1", Params::new(8, 1, 1, None).unwrap())
+        .unwrap()
+        .to_string()
+}
+
+fn day(s: &str) -> NaiveDate {
+    NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+}
+
+fn state(protected: bool, today: &str) -> Arc<AppState> {
+    let a = if protected {
+        auth::Auth::new(Some(cheap_hash(CHILD)), Some(cheap_hash(PARENT))).unwrap()
+    } else {
+        auth::Auth::new(None, None).unwrap()
+    };
+    Arc::new(AppState { db: Mutex::new(db::open(":memory:").unwrap()), auth: a, today: Some(day(today)) })
+}
+
+fn router(st: Arc<AppState>) -> Router {
+    app(st).layer(MockConnectInfo(SocketAddr::from(([192, 168, 1, 30], 5000))))
+}
+
+async fn send(r: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, String) {
+    let res = r.clone().oneshot(req).await.unwrap();
+    let (status, headers) = (res.status(), res.headers().clone());
+    let body = axum::body::to_bytes(res.into_body(), 1 << 22).await.unwrap();
+    (status, headers, String::from_utf8_lossy(&body).into_owned())
+}
+
+fn get(uri: &str, cookie: &str) -> Request<Body> {
+    Request::get(uri).header(header::COOKIE, cookie).body(Body::empty()).unwrap()
+}
+
+fn post(uri: &str, cookie: &str, form: &str) -> Request<Body> {
+    Request::post(uri)
+        .header(header::COOKIE, cookie)
+        .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Body::from(form.to_string()))
+        .unwrap()
+}
+
+/// Se connecte et renvoie l'en-tête Cookie (une ou deux valeurs).
+async fn login(r: &Router, code: &str) -> String {
+    let (st, h, _) = send(r, post("/login", "", &format!("code={code}"))).await;
+    assert_eq!(st, StatusCode::SEE_OTHER, "connexion avec {code}");
+    h.get_all(header::SET_COOKIE)
+        .iter()
+        .map(|v| v.to_str().unwrap().split(';').next().unwrap().to_string())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+fn location(h: &HeaderMap) -> &str {
+    h.get(header::LOCATION).unwrap().to_str().unwrap()
+}
+
+#[tokio::test]
+async fn codes_protect_the_app_and_the_parent_space() {
+    let r = router(state(true, "2027-01-04"));
+    let (st, h, _) = send(&r, get("/", "")).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/login"));
+    assert_eq!(send(&r, get("/health", "")).await.0, StatusCode::OK);
+    assert_eq!(send(&r, get("/static/app.css", "")).await.0, StatusCode::OK);
+
+    let child = login(&r, CHILD).await;
+    assert!(!child.contains(auth::PARENT_COOKIE));
+    assert_eq!(send(&r, get("/", &child)).await.0, StatusCode::OK);
+    // Le code enfant n'ouvre pas l'espace parent.
+    let (st, h, _) = send(&r, get("/parent", &child)).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/parent/login"));
+    let (st, _, _) = send(&r, post("/parent/login", &child, &format!("code={CHILD}"))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, _, _) = send(&r, post("/parent/verser", &child, "kind=cadeau&amount=100")).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+
+    // Le code parent ouvre l'app et l'espace parent.
+    let parent = login(&r, PARENT).await;
+    assert!(parent.contains(auth::PARENT_COOKIE));
+    assert_eq!(send(&r, get("/parent", &parent)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn repeated_wrong_codes_block_the_address() {
+    let r = router(state(true, "2027-01-04"));
+    for _ in 0..auth::MAX_FAILURES {
+        let (st, _, _) = send(&r, post("/login", "", "code=0000")).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+    }
+    let (st, h, body) = send(&r, post("/login", "", &format!("code={CHILD}"))).await;
+    assert_eq!(st, StatusCode::TOO_MANY_REQUESTS);
+    assert!(h.get(header::SET_COOKIE).is_none());
+    assert!(body.contains("Trop d"));
+}
+
+#[tokio::test]
+async fn a_child_saves_spends_and_reaches_a_goal() {
+    let st = state(false, "2027-01-04");
+    let r = router(st.clone());
+    // Le parent verse un cadeau de 20 € et règle les intérêts.
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=20&label=Mamie")).await;
+    let (_, h, _) = send(&r, post("/parent/reglages", "", "name=L%C3%A9a&allowance=5&day=6&interest=2")).await;
+    assert_eq!(location(&h), "/parent?m=reglages");
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(home.contains("Bonjour Léa") && home.contains("20 €"));
+
+    // Dépense trop grosse refusée, puis dépense normale.
+    let (_, h, _) = send(&r, post("/depense", "", "amount=25&label=Jeu")).await;
+    assert_eq!(location(&h), "/depense?m=trop");
+    send(&r, post("/depense", "", "amount=2%2C50&label=Bonbons")).await;
+
+    // Objectif : 15 €, on y met 15 €, on l'achète.
+    let (_, h, _) = send(&r, post("/objectifs", "", "name=Livre&icon=%F0%9F%93%9A&target=15")).await;
+    assert_eq!(location(&h), "/objectifs?m=objectif");
+    let (_, h, _) = send(&r, post("/objectifs/1/epargne", "", "amount=18")).await;
+    assert_eq!(location(&h), "/objectifs?m=trop", "17,50 € seulement dans la tirelire");
+    send(&r, post("/objectifs/1/epargne", "", "amount=15")).await;
+    let (_, _, page) = send(&r, get("/objectifs", "")).await;
+    assert!(page.contains("Je l&#39;ai acheté") || page.contains("Je l'ai acheté"));
+    let (_, h, _) = send(&r, post("/objectifs/1/achete", "", "")).await;
+    assert_eq!(location(&h), "/objectifs?m=achete");
+    let (_, _, page) = send(&r, get("/objectifs", "")).await;
+    assert!(page.contains("Objectifs réussis"));
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(home.contains("2,50 €"), "il reste 20 - 2,50 - 15 = 2,50 €");
+
+    let (_, _, hist) = send(&r, get("/historique", "")).await;
+    assert!(hist.contains("Bonbons") && hist.contains("-2,50 €") && hist.contains("Mamie"));
+}
+
+#[tokio::test]
+async fn lessons_unlock_and_quiz() {
+    let r = router(state(false, "2027-01-04"));
+    let (_, _, list) = send(&r, get("/lecons", "")).await;
+    assert!(list.contains("nouvelle") && list.contains("dans 7 jours"));
+    // Leçon 2 verrouillée.
+    let (st, h, _) = send(&r, get("/lecons/2", "")).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/lecons"));
+    let (_, _, bad) = send(&r, post("/lecons/1", "", "answer=2")).await;
+    assert!(bad.contains("Pas tout à fait"));
+    let (_, _, good) = send(&r, post("/lecons/1", "", "answer=0")).await;
+    assert!(good.contains("Bravo"));
+    let (_, _, list) = send(&r, get("/lecons", "")).await;
+    assert!(list.contains("réussie"));
+    // Le parent débloque la suivante.
+    send(&r, post("/parent/lecon", "", "")).await;
+    assert_eq!(send(&r, get("/lecons/2", "")).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn parent_can_correct_and_cancel() {
+    let st = state(false, "2027-01-04");
+    let r = router(st.clone());
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=10")).await;
+    let (_, h, _) = send(&r, post("/parent/verser", "", "kind=ajustement&amount=-3")).await;
+    assert_eq!(location(&h), "/parent?m=verse");
+    assert_eq!(db::wallet(&st.conn()).unwrap(), 700);
+    let (_, h, _) = send(&r, post("/parent/verser", "", "kind=cadeau&amount=-3")).await;
+    assert_eq!(location(&h), "/parent?m=montant", "pas de cadeau négatif");
+    send(&r, post("/parent/mouvements/2/annuler", "", "")).await;
+    assert_eq!(db::wallet(&st.conn()).unwrap(), 1000);
+    let (_, h, _) = send(&r, post("/parent/reglages", "", "name=x&allowance=5&day=6&interest=50")).await;
+    assert_eq!(location(&h), "/parent?m=montant", "intérêts plafonnés à 10 %");
+}
+
+#[test]
+fn both_codes_or_none() {
+    assert!(auth::Auth::new(Some(cheap_hash("1234")), None).is_err());
+    assert!(auth::Auth::new(Some("pas une empreinte".into()), Some(cheap_hash("x"))).is_err());
+}

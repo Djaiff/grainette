@@ -1,0 +1,624 @@
+//! Pages HTML (sans moteur de gabarits : HTML échappé à la main). Formulaires classiques,
+//! pensés pour le téléphone : gros boutons, barre d'onglets en bas.
+
+use crate::db::{Goal, Move, Settings};
+use crate::lessons::{Lesson, LESSONS};
+use crate::plant;
+
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// 1234 -> « 12,34 € »
+pub fn euros(cents: i64) -> String {
+    let sign = if cents < 0 { "-" } else { "" };
+    let c = cents.abs();
+    if c % 100 == 0 {
+        format!("{sign}{} €", c / 100)
+    } else {
+        format!("{sign}{},{:02} €", c / 100, c % 100)
+    }
+}
+
+/// Montant saisi (« 2 », « 2,5 », « 2.50 € ») en centimes ; None si invalide ou nul.
+pub fn parse_euros(s: &str) -> Option<i64> {
+    let t: String = s.trim().trim_end_matches('€').trim().replace(',', ".").chars().filter(|c| !c.is_whitespace()).collect();
+    let (int, frac) = match t.split_once('.') {
+        Some((a, b)) => (a, b),
+        None => (t.as_str(), ""),
+    };
+    if int.is_empty() && frac.is_empty() || frac.len() > 2 || !int.chars().chain(frac.chars()).all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let euros: i64 = if int.is_empty() { 0 } else { int.parse().ok()? };
+    let cents: i64 = if frac.is_empty() { 0 } else { format!("{frac:0<2}").parse().ok()? };
+    let total = euros.checked_mul(100)?.checked_add(cents)?;
+    (total > 0 && total <= 1_000_000).then_some(total)
+}
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+pub const ICONS: &[&str] = &["🎁", "🚲", "📚", "🎮", "🧸", "🎨", "⚽", "🎧", "👟", "🐶", "🎢", "🎸", "📱", "🧩", "💝"];
+
+fn head(title: &str) -> String {
+    format!(
+        r##"<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fff8ec" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#14181a" media="(prefers-color-scheme: dark)">
+  <title>Grainette · {title}</title>
+  <script>try{{var t=localStorage.getItem("grainette-theme");if(t)document.documentElement.setAttribute("data-theme",t)}}catch(e){{}}</script>
+  <link rel="stylesheet" href="/static/app.css?v={VERSION}">
+  <script src="/static/app.js?v={VERSION}" defer></script>
+</head>"##,
+        title = esc(title),
+    )
+}
+
+const TABS: &[(&str, &str, &str)] = &[
+    ("/", "🏠", "Accueil"),
+    ("/objectifs", "🎯", "Objectifs"),
+    ("/lecons", "📚", "Leçons"),
+    ("/historique", "🧾", "Historique"),
+];
+
+pub fn layout(title: &str, active: &str, body: &str) -> String {
+    let tabs: String = TABS
+        .iter()
+        .map(|(href, icon, label)| {
+            let cls = if *label == active { " class=\"active\" aria-current=\"page\"" } else { "" };
+            format!("<a href=\"{href}\"{cls}><span class=\"ti\" aria-hidden=\"true\">{icon}</span><span>{label}</span></a>")
+        })
+        .collect();
+    format!(
+        r#"{head}
+<body>
+  <header class="top">
+    <a class="brand" href="/">🌱 Grainette</a>
+    <button class="icon-btn" type="button" data-theme-toggle aria-label="Thème clair ou sombre" title="Thème clair ou sombre">🌗</button>
+    <a class="icon-btn" href="/parent" aria-label="Espace parent" title="Espace parent">🔒</a>
+  </header>
+  <main>
+{body}
+  </main>
+  <nav class="tabbar">{tabs}</nav>
+</body>
+</html>"#,
+        head = head(title),
+    )
+}
+
+fn notice(msg: Option<&str>) -> String {
+    let text = match msg {
+        Some("depense") => "C'est noté ! 👍",
+        Some("epargne") => "Bravo, ta graine grandit ! 🌱",
+        Some("retrait") => "L'argent est revenu dans ta tirelire.",
+        Some("objectif") => "Nouvel objectif créé ! 🎯",
+        Some("achete") => "Félicitations, tu as réussi ton objectif ! 🎉",
+        Some("abandon") => "Objectif abandonné : l'argent est revenu dans ta tirelire.",
+        Some("trop") => "Tu n'as pas assez d'argent pour ça.",
+        Some("montant") => "Le montant n'est pas valide. Exemple : 2,50",
+        Some("nom") => "Donne un nom à ton objectif.",
+        Some("verse") => "Versement enregistré.",
+        Some("reglages") => "Réglages enregistrés.",
+        Some("lecon") => "Une leçon de plus est débloquée.",
+        Some("annule") => "Mouvement annulé.",
+        _ => return String::new(),
+    };
+    let warn = matches!(msg, Some("trop" | "montant" | "nom"));
+    format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
+}
+
+pub fn login_page(error: Option<&str>) -> String {
+    code_page("Grainette", "/login", "Ton code secret", error)
+}
+
+pub fn parent_login(error: Option<&str>) -> String {
+    code_page("Espace parent", "/parent/login", "Code parent", error)
+}
+
+fn code_page(title: &str, action: &str, label: &str, error: Option<&str>) -> String {
+    format!(
+        r#"{head}
+<body>
+  <main class="login">
+    <div class="login-plant">{plant}</div>
+    <h1>{title}</h1>
+    {err}
+    <form method="post" action="{action}">
+      <label for="code">{label}</label>
+      <input id="code" name="code" type="password" inputmode="numeric" autocomplete="current-password" required autofocus>
+      <button class="btn btn-primary btn-big" type="submit">Entrer</button>
+    </form>
+    {back}
+  </main>
+</body>
+</html>"#,
+        head = head(title),
+        plant = plant::svg(0.6, 90, "Une petite plante"),
+        title = esc(title),
+        err = error.map(|e| format!("<p class=\"err\">{}</p>", esc(e))).unwrap_or_default(),
+        back = if action == "/parent/login" { "<p><a href=\"/\">← Retour</a></p>" } else { "" },
+    )
+}
+
+// ---------- Accueil ----------
+
+pub struct Home<'a> {
+    pub settings: &'a Settings,
+    pub wallet: i64,
+    pub goals: &'a [Goal],
+    pub month: (i64, i64, i64),
+    pub lesson: Option<(usize, &'a Lesson)>,
+    pub msg: Option<&'a str>,
+}
+
+fn active(goals: &[Goal]) -> impl Iterator<Item = &Goal> {
+    goals.iter().filter(|g| g.done_at.is_none())
+}
+
+fn progress(g: &Goal) -> f64 {
+    g.saved as f64 / g.target as f64
+}
+
+fn bar(p: f64) -> String {
+    format!(
+        r#"<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{v:.0}"><i style="width:{v:.1}%"></i></div>"#,
+        v = (p.clamp(0.0, 1.0) * 100.0)
+    )
+}
+
+/// « encore 4 semaines » d'après l'argent de poche, si on peut le dire.
+fn weeks_left(g: &Goal, s: &Settings) -> String {
+    let left = g.target - g.saved;
+    if left <= 0 {
+        "C'est bon, tu as tout ! 🎉".into()
+    } else if s.allowance > 0 {
+        let w = (left + s.allowance - 1) / s.allowance;
+        format!("Encore {} · environ {w} semaine{} d'argent de poche", euros(left), if w > 1 { "s" } else { "" })
+    } else {
+        format!("Encore {}", euros(left))
+    }
+}
+
+pub fn home(h: Home) -> String {
+    let s = h.settings;
+    let goals: Vec<&Goal> = active(h.goals).collect();
+    let (saved, target): (i64, i64) = goals.iter().fold((0, 0), |(a, b), g| (a + g.saved.min(g.target), b + g.target));
+    let p = if target > 0 { saved as f64 / target as f64 } else { 0.0 };
+    let hello = if s.child_name.is_empty() { "Bonjour !".to_string() } else { format!("Bonjour {} !", esc(&s.child_name)) };
+    let plant_caption = if goals.is_empty() {
+        "Crée un objectif pour planter ta graine.".to_string()
+    } else if p >= 1.0 {
+        "Ta plante a fleuri ! 🌸".to_string()
+    } else {
+        format!("Tes objectifs sont remplis à {:.0} %.", p * 100.0)
+    };
+    let goals_html: String = goals
+        .iter()
+        .map(|g| {
+            format!(
+                r#"<a class="goal-mini" href="/objectifs#g{id}"><span class="gi">{icon}</span><div class="gn">{name}<small>{saved} sur {target}</small>{bar}</div></a>"#,
+                id = g.id,
+                icon = esc(&g.icon),
+                name = esc(&g.name),
+                saved = euros(g.saved),
+                target = euros(g.target),
+                bar = bar(progress(g)),
+            )
+        })
+        .collect();
+    let lesson = match h.lesson {
+        Some((i, l)) => format!(
+            r#"<a class="card lesson-card" href="/lecons/{n}"><span class="big-icon">{icon}</span><span><small>Leçon de la semaine</small><b>{title}</b></span></a>"#,
+            n = i + 1,
+            icon = l.icon,
+            title = esc(l.title),
+        ),
+        None => String::new(),
+    };
+    let (received, spent, interest) = h.month;
+    let body = format!(
+        r#"{notice}
+<h1>{hello}</h1>
+<section class="card wallet">
+  <small>Dans ta tirelire</small>
+  <div class="money">{wallet}</div>
+  <div class="actions">
+    <a class="btn btn-big" href="/depense">💸 J'ai dépensé</a>
+    <a class="btn btn-big btn-primary" href="/objectifs">🌱 Je mets de côté</a>
+  </div>
+</section>
+<section class="card garden">
+  {plant}
+  <div>
+    <h2>Ta plante</h2>
+    <p class="muted">{plant_caption}</p>
+    {goals_html}
+  </div>
+</section>
+{lesson}
+<section class="card">
+  <h2>Ce mois-ci</h2>
+  <div class="stats">
+    <div class="stat"><b>{received}</b><span>reçu</span></div>
+    <div class="stat"><b>{spent}</b><span>dépensé</span></div>
+    <div class="stat"><b>{interest}</b><span>d'intérêts</span></div>
+  </div>
+</section>"#,
+        notice = notice(h.msg),
+        wallet = euros(h.wallet),
+        plant = plant::svg(p, 120, &plant_caption),
+        received = euros(received),
+        spent = euros(spent),
+        interest = euros(interest),
+    );
+    layout("Accueil", "Accueil", &body)
+}
+
+pub fn spend_page(wallet: i64, msg: Option<&str>) -> String {
+    let body = format!(
+        r#"{notice}
+<h1>J'ai dépensé</h1>
+<section class="card">
+  <p class="muted">Tu as {wallet} dans ta tirelire.</p>
+  <form method="post" action="/depense" class="form">
+    <label for="amount">Combien ?</label>
+    <input id="amount" name="amount" inputmode="decimal" placeholder="2,50" required autofocus>
+    <label for="label">Pour quoi ?</label>
+    <input id="label" name="label" maxlength="60" placeholder="Des bonbons, un livre…">
+    <button class="btn btn-primary btn-big" type="submit">C'est noté</button>
+  </form>
+  <p class="tip">💡 Avant d'acheter, demande-toi : besoin ou envie ?</p>
+</section>"#,
+        notice = notice(msg),
+        wallet = euros(wallet),
+    );
+    layout("J'ai dépensé", "Accueil", &body)
+}
+
+// ---------- Objectifs ----------
+
+pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) -> String {
+    let mut html = format!(
+        "{}<h1>Mes objectifs</h1><p class=\"muted\">Tirelire : <b>{}</b> · intérêts : {} par mois sur l'argent mis de côté</p>",
+        notice(msg),
+        euros(wallet),
+        format!("{:.1} %", s.interest_permille as f64 / 10.0).replace('.', ","),
+    );
+    for g in active(goals) {
+        let p = progress(g);
+        let reached = g.saved >= g.target;
+        html.push_str(&format!(
+            r#"<article class="card goal" id="g{id}">
+  <div class="goal-head">{plant}<div><h2>{icon} {name}</h2><p class="money-sm">{saved} <small>sur {target}</small></p>{bar}<p class="muted small">{left}</p>{interest}</div></div>
+  {done}
+  <details{open}><summary>Mettre de côté ou reprendre</summary>
+    <form method="post" action="/objectifs/{id}/epargne" class="inline">
+      <input name="amount" inputmode="decimal" placeholder="Montant" required aria-label="Montant à mettre de côté">
+      <button class="btn btn-primary" type="submit">Mettre de côté</button>
+    </form>
+    <form method="post" action="/objectifs/{id}/retrait" class="inline">
+      <input name="amount" inputmode="decimal" placeholder="Montant" required aria-label="Montant à reprendre">
+      <button class="btn" type="submit">Reprendre</button>
+    </form>
+    <form method="post" action="/objectifs/{id}/abandon" onsubmit="return confirm('Abandonner cet objectif ? L\'argent reviendra dans ta tirelire.')">
+      <button class="btn btn-ghost" type="submit">Abandonner l'objectif</button>
+    </form>
+  </details>
+</article>"#,
+            id = g.id,
+            plant = plant::svg(p, 64, ""),
+            icon = esc(&g.icon),
+            name = esc(&g.name),
+            saved = euros(g.saved),
+            target = euros(g.target),
+            bar = bar(p),
+            left = weeks_left(g, s),
+            interest = if g.interest > 0 { format!("<p class=\"small pos\">🌱 {} gagnés en intérêts</p>", euros(g.interest)) } else { String::new() },
+            done = if reached {
+                format!(
+                    r#"<form method="post" action="/objectifs/{}/achete"><button class="btn btn-primary btn-big" type="submit">🎉 Je l'ai acheté !</button></form>"#,
+                    g.id
+                )
+            } else {
+                String::new()
+            },
+            open = if wallet > 0 && !reached { " open" } else { "" },
+        ));
+    }
+    let icons: String = ICONS
+        .iter()
+        .enumerate()
+        .map(|(i, ic)| {
+            format!(
+                r#"<label class="icon-pick"><input type="radio" name="icon" value="{ic}"{c}><span>{ic}</span></label>"#,
+                c = if i == 0 { " checked" } else { "" }
+            )
+        })
+        .collect();
+    html.push_str(&format!(
+        r#"<section class="card">
+  <h2>Nouvel objectif</h2>
+  <form method="post" action="/objectifs" class="form">
+    <label for="gname">Qu'est-ce que tu veux ?</label>
+    <input id="gname" name="name" maxlength="40" required placeholder="Un vélo, un livre…">
+    <fieldset class="icons"><legend>Choisis une image</legend>{icons}</fieldset>
+    <label for="gtarget">Combien ça coûte ?</label>
+    <input id="gtarget" name="target" inputmode="decimal" required placeholder="25">
+    <button class="btn btn-primary btn-big" type="submit">Planter cette graine 🌱</button>
+  </form>
+</section>"#
+    ));
+    let done: Vec<&Goal> = goals.iter().filter(|g| g.done_at.as_deref().is_some_and(|d| d != "abandonne")).collect();
+    if !done.is_empty() {
+        html.push_str("<section class=\"card\"><h2>Objectifs réussis 🏆</h2><ul class=\"plain\">");
+        for g in done {
+            html.push_str(&format!(
+                "<li>{} {} <span class=\"muted\">· {} · le {}</span></li>",
+                esc(&g.icon),
+                esc(&g.name),
+                euros(g.target),
+                esc(&fr_date(g.done_at.as_deref().unwrap_or(""))),
+            ));
+        }
+        html.push_str("</ul></section>");
+    }
+    layout("Objectifs", "Objectifs", &html)
+}
+
+/// AAAA-MM-JJ -> JJ/MM/AAAA
+pub fn fr_date(d: &str) -> String {
+    match (d.get(0..4), d.get(5..7), d.get(8..10)) {
+        (Some(y), Some(m), Some(day)) => format!("{day}/{m}/{y}"),
+        _ => d.to_string(),
+    }
+}
+
+// ---------- Leçons ----------
+
+pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], days_to_next: i64) -> String {
+    let mut html = String::from("<h1>Leçons</h1><p class=\"muted\">Une nouvelle leçon chaque semaine. Quelques minutes suffisent !</p><ul class=\"lessons\">");
+    for (i, l) in LESSONS.iter().enumerate() {
+        let n = i as i64 + 1;
+        let state = done.iter().find(|(k, _)| *k == n);
+        if n <= unlocked {
+            let mark = match state {
+                Some((_, true)) => "<span class=\"badge ok\">✓ réussie</span>",
+                Some((_, false)) => "<span class=\"badge\">à revoir</span>",
+                None => "<span class=\"badge new\">nouvelle</span>",
+            };
+            html.push_str(&format!(
+                r#"<li><a href="/lecons/{n}"><span class="big-icon">{icon}</span><span class="lt">{n}. {title}</span>{mark}</a></li>"#,
+                icon = l.icon,
+                title = esc(l.title),
+            ));
+        } else {
+            let wait = if n == unlocked + 1 {
+                format!("dans {days_to_next} jour{}", if days_to_next > 1 { "s" } else { "" })
+            } else {
+                "bientôt".into()
+            };
+            html.push_str(&format!(
+                r#"<li class="locked"><span><span class="big-icon">🔒</span><span class="lt">{n}. {title}</span><span class="badge">{wait}</span></span></li>"#,
+                title = esc(l.title),
+            ));
+        }
+    }
+    html.push_str("</ul>");
+    layout("Leçons", "Leçons", &html)
+}
+
+/// Une leçon ; `answered` : réponse choisie, pour afficher la correction.
+pub fn lesson_page(n: usize, l: &Lesson, answered: Option<usize>) -> String {
+    let text: String = l.text.iter().map(|p| format!("<p>{}</p>", esc(p))).collect();
+    let quiz = match answered {
+        None => {
+            let choices: String = l
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!(r#"<label class="choice"><input type="radio" name="answer" value="{i}" required><span>{}</span></label>"#, esc(c)))
+                .collect();
+            format!(
+                r#"<form method="post" action="/lecons/{n}" class="quiz"><h2>❓ {q}</h2>{choices}<button class="btn btn-primary btn-big" type="submit">Valider</button></form>"#,
+                q = esc(l.question)
+            )
+        }
+        Some(a) => {
+            let ok = a == l.answer;
+            format!(
+                r#"<div class="result {cls}"><h2>{title}</h2><p><b>Réponse : {right}</b></p><p>{why}</p></div>{retry}"#,
+                cls = if ok { "good" } else { "bad" },
+                title = if ok { "🎉 Bravo, c'est juste !" } else { "Pas tout à fait…" },
+                right = esc(l.choices[l.answer]),
+                why = esc(l.explanation),
+                retry = if ok {
+                    "<a class=\"btn btn-big\" href=\"/lecons\">Voir les leçons</a>".to_string()
+                } else {
+                    format!("<a class=\"btn btn-big\" href=\"/lecons/{n}\">Réessayer</a>")
+                },
+            )
+        }
+    };
+    let body = format!(
+        r#"<p><a href="/lecons">← Leçons</a></p>
+<article class="card lesson">
+  <div class="lesson-icon">{icon}</div>
+  <h1>{title}</h1>
+  {text}
+  <p class="try">✏️ <b>À essayer :</b> {try_it}</p>
+</article>
+<section class="card">{quiz}</section>"#,
+        icon = l.icon,
+        title = esc(l.title),
+        try_it = esc(l.try_it),
+    );
+    layout(l.title, "Leçons", &body)
+}
+
+// ---------- Historique ----------
+
+fn kind_label(k: &str) -> &'static str {
+    match k {
+        "poche" => "Argent de poche",
+        "cadeau" => "Cadeau",
+        "depense" => "Dépense",
+        "epargne" => "Mis de côté",
+        "retrait" => "Repris",
+        "interets" => "Intérêts",
+        "achat" => "Objectif acheté",
+        "ajustement" => "Correction",
+        _ => "?",
+    }
+}
+
+/// Montant signé tel qu'il touche l'enfant : + pour ce qui arrive, - pour ce qui part.
+fn signed(m: &Move) -> (String, &'static str) {
+    match m.kind.as_str() {
+        "poche" | "cadeau" | "interets" => (format!("+{}", euros(m.amount)), "pos"),
+        "ajustement" if m.amount >= 0 => (format!("+{}", euros(m.amount)), "pos"),
+        "depense" | "achat" | "ajustement" => (format!("-{}", euros(m.amount.abs())), "neg"),
+        _ => (euros(m.amount), "muted"),
+    }
+}
+
+pub fn moves_list(moves: &[Move], deletable: bool) -> String {
+    if moves.is_empty() {
+        return "<p class=\"muted\">Rien pour l'instant.</p>".into();
+    }
+    let mut html = String::from("<ul class=\"moves\">");
+    for m in moves {
+        let (amount, cls) = signed(m);
+        let what = if m.label.is_empty() { kind_label(&m.kind).to_string() } else { m.label.clone() };
+        let sub = match (&m.goal, m.kind.as_str()) {
+            (Some(g), "epargne" | "retrait" | "interets") => format!("{} · {}", kind_label(&m.kind), g),
+            _ => kind_label(&m.kind).to_string(),
+        };
+        let del = if deletable && m.kind != "achat" {
+            format!(
+                r#"<form method="post" action="/parent/mouvements/{}/annuler" onsubmit="return confirm('Annuler ce mouvement ?')"><button class="btn btn-ghost btn-sm" type="submit">Annuler</button></form>"#,
+                m.id
+            )
+        } else {
+            String::new()
+        };
+        html.push_str(&format!(
+            r#"<li><span><b>{what}</b><small>{day} · {sub}</small></span><span class="amt {cls}">{amount}</span>{del}</li>"#,
+            what = esc(&what),
+            day = esc(&fr_date(&m.day)),
+            sub = esc(&sub),
+        ));
+    }
+    html.push_str("</ul>");
+    html
+}
+
+pub fn history_page(moves: &[Move]) -> String {
+    let body = format!("<h1>Historique</h1><section class=\"card\">{}</section>", moves_list(moves, false));
+    layout("Historique", "Historique", &body)
+}
+
+// ---------- Parent ----------
+
+const DAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
+
+pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg: Option<&str>) -> String {
+    let days: String = DAYS
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let v = i as u32 + 1;
+            format!("<option value=\"{v}\"{}>{d}</option>", if v == s.allowance_day { " selected" } else { "" })
+        })
+        .collect();
+    let body = format!(
+        r#"{notice}
+<h1>Espace parent</h1>
+<section class="card">
+  <h2>Donner de l'argent</h2>
+  <p class="muted">Tirelire : {wallet}</p>
+  <form method="post" action="/parent/verser" class="form">
+    <label for="kind">Type</label>
+    <select id="kind" name="kind">
+      <option value="cadeau">Cadeau</option>
+      <option value="poche">Argent de poche (en plus)</option>
+      <option value="ajustement">Correction (+ ou -)</option>
+    </select>
+    <label for="pamount">Montant (une correction peut être négative : -2,50)</label>
+    <input id="pamount" name="amount" inputmode="decimal" required placeholder="10">
+    <label for="plabel">Libellé</label>
+    <input id="plabel" name="label" maxlength="60" placeholder="Anniversaire de Mamie">
+    <button class="btn btn-primary btn-big" type="submit">Verser</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Réglages</h2>
+  <form method="post" action="/parent/reglages" class="form">
+    <label for="name">Prénom</label>
+    <input id="name" name="name" maxlength="30" value="{name}">
+    <label for="allowance">Argent de poche chaque semaine (0 = aucun versement automatique)</label>
+    <input id="allowance" name="allowance" inputmode="decimal" value="{allowance}">
+    <label for="day">Versé le</label>
+    <select id="day" name="day">{days}</select>
+    <label for="interest">Intérêts par mois sur l'argent des objectifs, en %</label>
+    <input id="interest" name="interest" inputmode="decimal" value="{interest}">
+    <p class="muted small">Un taux généreux (1 à 3 % par mois) rend l'effet visible. Versés le 1er du mois.</p>
+    <button class="btn btn-primary btn-big" type="submit">Enregistrer</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Leçons</h2>
+  <p class="muted">{unlocked} leçon(s) sur {total} débloquée(s), une de plus chaque semaine.</p>
+  <form method="post" action="/parent/lecon"><button class="btn" type="submit">Débloquer la leçon suivante</button></form>
+</section>
+<section class="card">
+  <h2>Derniers mouvements</h2>
+  {moves}
+</section>
+<form method="post" action="/parent/quitter"><button class="btn btn-big" type="submit">Quitter l'espace parent</button></form>"#,
+        notice = notice(msg),
+        wallet = euros(wallet),
+        name = esc(&s.child_name),
+        allowance = euros(s.allowance).trim_end_matches(" €"),
+        interest = format!("{:.1}", s.interest_permille as f64 / 10.0).replace('.', ","),
+        unlocked = unlocked.min(LESSONS.len() as i64),
+        total = LESSONS.len(),
+        moves = moves_list(moves, true),
+    );
+    layout("Parent", "", &body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn money_round_trip() {
+        assert_eq!(euros(1250), "12,50 €");
+        assert_eq!(euros(500), "5 €");
+        assert_eq!(euros(-5), "-0,05 €");
+        assert_eq!(parse_euros("2,5"), Some(250));
+        assert_eq!(parse_euros(" 12.05 € "), Some(1205));
+        assert_eq!(parse_euros("3"), Some(300));
+        assert_eq!(parse_euros(",5"), Some(50));
+        for bad in ["", "0", "-2", "1,234", "abc", "1e3", "99999999"] {
+            assert_eq!(parse_euros(bad), None, "{bad}");
+        }
+    }
+}
