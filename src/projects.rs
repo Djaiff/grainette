@@ -275,7 +275,7 @@ pub fn place(conn: &mut Connection, seed: u64, today: NaiveDate, slot: i64, amou
     if already {
         return Ok(Err(BetError::AlreadyBet));
     }
-    if amount <= 0 || amount > crate::db::wallet(&tx)? {
+    if amount <= 0 || amount > crate::db::pot(&tx, crate::db::Pot::Epargner)? {
         return Ok(Err(BetError::NotEnough));
     }
     tx.execute(
@@ -374,6 +374,8 @@ mod tests {
     fn bets_are_paid_once_and_never_overdraw() {
         let mut c = db::open(":memory:").unwrap();
         db::add_move(&c, d("2027-01-04"), "cadeau", 1000, "", None, "parent").unwrap();
+        assert_eq!(place(&mut c, 7, d("2027-01-04"), 0, 100).unwrap(), Err(BetError::NotEnough), "pas encore rangé");
+        db::sort(&mut c, d("2027-01-04"), [0, 1000, 0]).unwrap();
         let today = d("2027-01-06");
         assert_eq!(place(&mut c, 7, today, 0, 1500).unwrap(), Err(BetError::NotEnough));
         assert_eq!(place(&mut c, 7, today, 0, 600).unwrap(), Ok(()));

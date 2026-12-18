@@ -103,6 +103,8 @@ pub struct Settings {
     pub seed: u64,
     /// Onglet Investir activé par le parent.
     pub invest_on: bool,
+    /// Répartition conseillée de l'argent reçu, en % : Dépenser, Épargner, Partager.
+    pub split: [i64; 3],
 }
 
 fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -152,6 +154,7 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
             }
         },
         invest_on: num("invest_on", 1)? != 0,
+        split: [num("split_depenser", 50)?, num("split_epargner", 40)?, num("split_partager", 10)?],
     };
     if get(conn, "allowance_paid_until")?.is_none() {
         set(conn, "allowance_paid_until", &s.allowance_paid_until.to_string())?;
@@ -168,6 +171,12 @@ pub fn save_settings(conn: &Connection, name: &str, allowance: i64, day: u32, in
     set(conn, "allowance_day", &day.to_string())?;
     set(conn, "interest_permille", &interest_permille.to_string())?;
     Ok(())
+}
+
+pub fn save_split(conn: &Connection, split: [i64; 3]) -> Result<()> {
+    set(conn, "split_depenser", &split[0].to_string())?;
+    set(conn, "split_epargner", &split[1].to_string())?;
+    set(conn, "split_partager", &split[2].to_string())
 }
 
 pub fn save_invest_on(conn: &Connection, on: bool) -> Result<()> {
@@ -194,7 +203,7 @@ pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
     while d <= today {
         if s.allowance > 0 && d.weekday().number_from_monday() == s.allowance_day {
             tx.execute(
-                "INSERT INTO moves (day, kind, amount, label, by) VALUES (?1, 'poche', ?2, 'Argent de poche', 'auto')",
+                "INSERT INTO moves (day, kind, amount, label, by, pot) VALUES (?1, 'poche', ?2, 'Argent de poche', 'auto', 'a_ranger')",
                 params![d.to_string(), s.allowance],
             )?;
             n += 1;
@@ -224,6 +233,15 @@ pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
                     n += 1;
                 }
             }
+            let pot = pot_at(&tx, Pot::Epargner, &(next - Duration::days(1)).to_string())?;
+            let gain = pot * s.interest_permille / 1000;
+            if gain > 0 {
+                tx.execute(
+                    "INSERT INTO moves (day, kind, amount, label, by, pot) VALUES (?1, 'interets', ?2, ?3, 'auto', 'epargner')",
+                    params![next.to_string(), gain, format!("Intérêts de {} (pot Épargner)", month_name(m))],
+                )?;
+                n += 1;
+            }
         }
         set(&tx, "interest_paid_month", &month(next))?;
         m = next;
@@ -241,15 +259,108 @@ pub fn month_name(d: NaiveDate) -> &'static str {
 
 // ---------- Argent ----------
 
-/// Effet d'un mouvement sur la tirelire (argent disponible).
+/// Les pots de la tirelire. L'argent reçu arrive dans « à ranger » ; l'enfant le répartit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pot {
+    ARanger,
+    Depenser,
+    Epargner,
+    Partager,
+}
+
+impl Pot {
+    pub const ALL: [Pot; 4] = [Pot::ARanger, Pot::Depenser, Pot::Epargner, Pot::Partager];
+    /// Les trois pots où l'on range.
+    pub const SORTED: [Pot; 3] = [Pot::Depenser, Pot::Epargner, Pot::Partager];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Pot::ARanger => "a_ranger",
+            Pot::Depenser => "depenser",
+            Pot::Epargner => "epargner",
+            Pot::Partager => "partager",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Pot> {
+        Pot::ALL.into_iter().find(|p| p.key() == s)
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Pot::ARanger => "À ranger",
+            Pot::Depenser => "Dépenser",
+            Pot::Epargner => "Épargner",
+            Pot::Partager => "Partager",
+        }
+    }
+    pub fn icon(self) -> &'static str {
+        match self {
+            Pot::ARanger => "📥",
+            Pot::Depenser => "🛍️",
+            Pot::Epargner => "🐷",
+            Pot::Partager => "💝",
+        }
+    }
+}
+
+/// Effet d'un mouvement sur son pot. Un rangement (tri) est une paire de mouvements signés
+/// (sortie de « à ranger », entrée dans un pot) ; les intérêts sans objectif vont au pot Épargner.
 const WALLET: &str = "CASE kind WHEN 'poche' THEN amount WHEN 'cadeau' THEN amount WHEN 'ajustement' THEN amount
+                      WHEN 'tri' THEN amount WHEN 'interets' THEN (CASE WHEN goal_id IS NULL THEN amount ELSE 0 END)
                       WHEN 'mise' THEN -amount WHEN 'gain' THEN amount
+                      WHEN 'investi' THEN -amount WHEN 'recupere' THEN amount
                       WHEN 'depense' THEN -amount WHEN 'epargne' THEN -amount WHEN 'retrait' THEN amount
                       ELSE 0 END";
+
+fn pot_at(conn: &Connection, pot: Pot, until_day: &str) -> Result<i64> {
+    conn.query_row(
+        &format!("SELECT COALESCE(SUM({WALLET}), 0) FROM moves WHERE pot = ?1 AND day <= ?2"),
+        params![pot.key(), until_day],
+        |r| r.get(0),
+    )
+}
+
+pub fn pot(conn: &Connection, pot: Pot) -> Result<i64> {
+    pot_at(conn, pot, "9999-12-31")
+}
+
+/// Soldes des quatre pots, dans l'ordre de Pot::ALL.
+pub fn pots(conn: &Connection) -> Result<[i64; 4]> {
+    let mut out = [0; 4];
+    for (i, p) in Pot::ALL.into_iter().enumerate() {
+        out[i] = pot(conn, p)?;
+    }
+    Ok(out)
+}
+
+/// Range l'argent de « à ranger » dans les trois pots (montants en centimes, dans l'ordre de Pot::SORTED).
+/// Refuse (false) si c'est plus que ce qu'il y a à ranger.
+pub fn sort(conn: &mut Connection, today: NaiveDate, amounts: [i64; 3]) -> Result<bool> {
+    let total: i64 = amounts.iter().sum();
+    let tx = conn.transaction()?;
+    if amounts.iter().any(|a| *a < 0) || total <= 0 || total > pot(&tx, Pot::ARanger)? {
+        return Ok(false);
+    }
+    let day = today.to_string();
+    tx.execute(
+        "INSERT INTO moves (day, kind, amount, label, pot) VALUES (?1, 'tri', ?2, 'Rangé dans les pots', 'a_ranger')",
+        params![day, -total],
+    )?;
+    for (p, a) in Pot::SORTED.into_iter().zip(amounts) {
+        if a > 0 {
+            tx.execute(
+                "INSERT INTO moves (day, kind, amount, label, pot) VALUES (?1, 'tri', ?2, ?3, ?4)",
+                params![day, a, format!("Rangé dans {}", p.label()), p.key()],
+            )?;
+        }
+    }
+    tx.commit()?;
+    Ok(true)
+}
 /// Effet d'un mouvement sur l'objectif lié.
 const GOAL: &str = "CASE kind WHEN 'epargne' THEN amount WHEN 'interets' THEN amount
                     WHEN 'retrait' THEN -amount WHEN 'achat' THEN -amount ELSE 0 END";
 
+/// Total des pots (sans les objectifs ni les placements).
 pub fn wallet(conn: &Connection) -> Result<i64> {
     conn.query_row(&format!("SELECT COALESCE(SUM({WALLET}), 0) FROM moves"), [], |r| r.get(0))
 }
@@ -334,9 +445,30 @@ pub fn add_move(
     goal_id: Option<i64>,
     by: &str,
 ) -> Result<i64> {
+    let pot = match kind {
+        "poche" | "cadeau" => Pot::ARanger,
+        "depense" => Pot::Depenser,
+        _ => Pot::Epargner,
+    };
+    add_move_in(conn, today, kind, amount, label, goal_id, by, pot, None)
+}
+
+/// Mouvement dans un pot précis, avec l'étiquette besoin / envie pour une dépense.
+#[allow(clippy::too_many_arguments)]
+pub fn add_move_in(
+    conn: &Connection,
+    today: NaiveDate,
+    kind: &str,
+    amount: i64,
+    label: &str,
+    goal_id: Option<i64>,
+    by: &str,
+    pot: Pot,
+    tag: Option<&str>,
+) -> Result<i64> {
     conn.execute(
-        "INSERT INTO moves (day, kind, amount, label, goal_id, by) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![today.to_string(), kind, amount, label, goal_id, by],
+        "INSERT INTO moves (day, kind, amount, label, goal_id, by, pot, tag) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![today.to_string(), kind, amount, label, goal_id, by, pot.key(), tag],
     )?;
     Ok(conn.last_insert_rowid())
 }
@@ -349,23 +481,47 @@ pub struct Move {
     pub amount: i64,
     pub label: String,
     pub goal: Option<String>,
+    pub pot: String,
+    pub tag: Option<String>,
 }
 
 pub fn moves(conn: &Connection, limit: i64) -> Result<Vec<Move>> {
     let mut stmt = conn.prepare(
-        "SELECT m.id, m.day, m.kind, m.amount, m.label, g.icon || ' ' || g.name
+        "SELECT m.id, m.day, m.kind, m.amount, m.label, g.icon || ' ' || g.name, m.pot, m.tag
          FROM moves m LEFT JOIN goals g ON g.id = m.goal_id
+         WHERE NOT (m.kind = 'tri' AND m.amount < 0)
          ORDER BY m.day DESC, m.id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map([limit], |r| {
-        Ok(Move { id: r.get(0)?, day: r.get(1)?, kind: r.get(2)?, amount: r.get(3)?, label: r.get(4)?, goal: r.get(5)? })
+        Ok(Move {
+            id: r.get(0)?,
+            day: r.get(1)?,
+            kind: r.get(2)?,
+            amount: r.get(3)?,
+            label: r.get(4)?,
+            goal: r.get(5)?,
+            pot: r.get(6)?,
+            tag: r.get(7)?,
+        })
     })?;
     rows.collect()
 }
 
-/// Le parent annule un mouvement saisi par erreur (pas les versements d'un objectif terminé).
-pub fn delete_move(conn: &Connection, id: i64) -> Result<bool> {
-    Ok(conn.execute("DELETE FROM moves WHERE id = ?1 AND kind <> 'achat'", [id])? == 1)
+/// Le parent annule un mouvement saisi par erreur. Pas les achats d'objectifs, les rangements,
+/// les mises ni les placements (ils vont par paires), et jamais si un pot ou un objectif
+/// passait sous zéro.
+pub fn delete_move(conn: &mut Connection, id: i64) -> Result<bool> {
+    let tx = conn.transaction()?;
+    let n = tx.execute(
+        "DELETE FROM moves WHERE id = ?1 AND kind IN ('poche', 'cadeau', 'depense', 'epargne', 'retrait', 'interets', 'ajustement')",
+        [id],
+    )?;
+    let negative = pots(&tx)?.iter().any(|v| *v < 0) || goals(&tx)?.iter().any(|g| g.saved < 0);
+    if n != 1 || negative {
+        return Ok(false); // annulé : la transaction n'est pas validée
+    }
+    tx.commit()?;
+    Ok(true)
 }
 
 /// Total dépensé et reçu ce mois-ci.
@@ -455,6 +611,65 @@ mod tests {
         assert_eq!(wallet(&c).unwrap(), 800);
         drop_goal(&c, g, d("2027-01-06")).unwrap();
         assert_eq!(wallet(&c).unwrap(), 2000);
+    }
+
+    #[test]
+    fn pots_sort_spend_and_never_go_negative() {
+        let mut c = open(":memory:").unwrap();
+        let s = settings(&c, d("2027-01-04")).unwrap();
+        assert_eq!(s.split, [50, 40, 10]);
+        add_move(&c, d("2027-01-04"), "cadeau", 1000, "Mamie", None, "parent").unwrap();
+        assert_eq!(pots(&c).unwrap(), [1000, 0, 0, 0]);
+        assert!(!sort(&mut c, d("2027-01-04"), [600, 400, 100]).unwrap(), "plus que ce qu'il y a");
+        assert!(!sort(&mut c, d("2027-01-04"), [-100, 200, 0]).unwrap());
+        assert!(sort(&mut c, d("2027-01-04"), [500, 400, 0]).unwrap());
+        assert_eq!(pots(&c).unwrap(), [100, 500, 400, 0]);
+        assert_eq!(wallet(&c).unwrap(), 1000, "ranger ne change pas le total");
+        add_move_in(&c, d("2027-01-05"), "depense", 300, "Livre", None, "enfant", Pot::Depenser, Some("envie")).unwrap();
+        assert_eq!(pot(&c, Pot::Depenser).unwrap(), 200);
+        let m = &moves(&c, 10).unwrap()[0];
+        assert_eq!((m.pot.as_str(), m.tag.as_deref()), ("depenser", Some("envie")));
+        assert!(moves(&c, 10).unwrap().iter().all(|m| !(m.kind == "tri" && m.amount < 0)));
+
+        // Annuler le cadeau rendrait des pots négatifs : refusé.
+        let gift = moves(&c, 10).unwrap().into_iter().find(|m| m.kind == "cadeau").unwrap();
+        assert!(!delete_move(&mut c, gift.id).unwrap());
+        assert_eq!(wallet(&c).unwrap(), 700);
+    }
+
+    #[test]
+    fn savings_pot_earns_monthly_interest() {
+        let mut c = open(":memory:").unwrap();
+        settings(&c, d("2027-01-04")).unwrap();
+        add_move(&c, d("2027-01-04"), "cadeau", 1000, "", None, "parent").unwrap();
+        sort(&mut c, d("2027-01-04"), [0, 1000, 0]).unwrap();
+        catch_up(&mut c, d("2027-02-01")).unwrap();
+        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1020);
+        catch_up(&mut c, d("2027-03-15")).unwrap();
+        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1040); // 2 % de 10,20 € = 20 centimes
+    }
+
+    #[test]
+    fn old_databases_move_their_money_to_savings() {
+        let path = std::env::temp_dir().join(format!("grainette-migration-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let c = Connection::open(&path).unwrap();
+            c.execute_batch(
+                "CREATE TABLE moves (id INTEGER PRIMARY KEY, day TEXT NOT NULL, kind TEXT NOT NULL CHECK (kind IN
+                     ('poche', 'cadeau', 'depense', 'epargne', 'retrait', 'interets', 'achat', 'ajustement')),
+                     amount INTEGER NOT NULL, label TEXT NOT NULL DEFAULT '', goal_id INTEGER, by TEXT NOT NULL DEFAULT 'enfant');
+                 INSERT INTO moves (day, kind, amount) VALUES ('2027-01-02', 'cadeau', 1500), ('2027-01-03', 'depense', 250);",
+            )
+            .unwrap();
+        }
+        let c = open(path.to_str().unwrap()).unwrap();
+        assert_eq!(pots(&c).unwrap(), [0, 0, 1250, 0]);
+        assert_eq!(moves(&c, 10).unwrap().len(), 2);
+        drop(c);
+        for ext in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
+        }
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Pages HTML (sans moteur de gabarits : HTML échappé à la main). Formulaires classiques,
 //! pensés pour le téléphone : gros boutons, barre d'onglets en bas.
 
-use crate::db::{Goal, Move, Settings};
+use crate::db::{Goal, Move, Pot, Settings};
 use crate::lessons::{Lesson, LESSONS};
 use crate::plant;
 
@@ -108,10 +108,10 @@ pub fn notice(msg: Option<&str>) -> String {
     let text = match msg {
         Some("depense") => "C'est noté ! 👍",
         Some("epargne") => "Bravo, ta graine grandit ! 🌱",
-        Some("retrait") => "L'argent est revenu dans ta tirelire.",
+        Some("retrait") => "L'argent est revenu dans ton pot Épargner.",
         Some("objectif") => "Nouvel objectif créé ! 🎯",
         Some("achete") => "Félicitations, tu as réussi ton objectif ! 🎉",
-        Some("abandon") => "Objectif abandonné : l'argent est revenu dans ta tirelire.",
+        Some("abandon") => "Objectif abandonné : l'argent est revenu dans ton pot Épargner.",
         Some("trop") => "Tu n'as pas assez d'argent pour ça.",
         Some("montant") => "Le montant n'est pas valide. Exemple : 2,50",
         Some("nom") => "Donne un nom à ton objectif.",
@@ -120,10 +120,14 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("lecon") => "Une leçon de plus est débloquée.",
         Some("annule") => "Mouvement annulé.",
         Some("mise") => "C'est misé. Résultat à la date indiquée : patience !",
+        Some("range") => "Ton argent est rangé dans tes pots. 👍",
+        Some("tag") => "Dis-nous si c'était un besoin ou une envie.",
+        Some("cent") => "La répartition doit faire 100 % en tout.",
+        Some("impossible") => "Impossible d'annuler : un pot ou un objectif passerait sous zéro.",
         Some("deja") => "Tu as déjà misé sur ce projet cette semaine.",
         _ => return String::new(),
     };
-    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja"));
+    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "tag" | "cent" | "impossible"));
     format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
 }
 
@@ -164,7 +168,8 @@ fn code_page(title: &str, action: &str, label: &str, error: Option<&str>) -> Str
 
 pub struct Home<'a> {
     pub settings: &'a Settings,
-    pub wallet: i64,
+    /// Soldes des pots, dans l'ordre de Pot::ALL.
+    pub pots: [i64; 4],
     pub goals: &'a [Goal],
     pub month: (i64, i64, i64),
     pub lesson: Option<(usize, &'a Lesson)>,
@@ -242,6 +247,8 @@ pub fn home(h: Home) -> String {
 <section class="card wallet">
   <small>Dans ta tirelire</small>
   <div class="money">{wallet}</div>
+  {to_sort}
+  {pots}
   <div class="actions">
     <a class="btn btn-big" href="/depense">💸 J'ai dépensé</a>
     <a class="btn btn-big btn-primary" href="/objectifs">🌱 Je mets de côté</a>
@@ -265,7 +272,9 @@ pub fn home(h: Home) -> String {
   </div>
 </section>"#,
         notice = notice(h.msg),
-        wallet = euros(h.wallet),
+        wallet = euros(h.pots.iter().sum()),
+        to_sort = to_sort(h.pots[0]),
+        pots = pots_grid(&h.pots),
         plant = plant::svg(p, 120, &plant_caption),
         received = euros(received),
         spent = euros(spent),
@@ -274,32 +283,120 @@ pub fn home(h: Home) -> String {
     layout("Accueil", "Accueil", &body)
 }
 
-pub fn spend_page(wallet: i64, msg: Option<&str>) -> String {
+fn to_sort(amount: i64) -> String {
+    if amount <= 0 {
+        return String::new();
+    }
+    format!(r#"<a class="to-sort" href="/ranger">📥 <b>{}</b> à ranger dans tes pots →</a>"#, euros(amount))
+}
+
+/// Les trois pots, côte à côte.
+pub fn pots_grid(pots: &[i64; 4]) -> String {
+    let tiles: String = Pot::SORTED
+        .iter()
+        .zip(&pots[1..])
+        .map(|(p, v)| format!(r#"<div class="pot"><span>{}</span><b>{}</b><small>{}</small></div>"#, p.icon(), euros(*v), p.label()))
+        .collect();
+    format!("<div class=\"pots\">{tiles}</div>")
+}
+
+pub fn spend_page(pots: [i64; 4], msg: Option<&str>) -> String {
     let body = format!(
         r#"{notice}
 <h1>J'ai dépensé</h1>
 <section class="card">
-  <p class="muted">Tu as {wallet} dans ta tirelire.</p>
   <form method="post" action="/depense" class="form">
+    <fieldset class="seg"><legend>Avec quel pot ?</legend>
+      <label><input type="radio" name="pot" value="depenser" checked><span>🛍️ Dépenser<small>{dep}</small></span></label>
+      <label><input type="radio" name="pot" value="partager"><span>💝 Partager<small>{par}</small></span></label>
+    </fieldset>
     <label for="amount">Combien ?</label>
     <input id="amount" name="amount" inputmode="decimal" placeholder="2,50" required autofocus>
     <label for="label">Pour quoi ?</label>
-    <input id="label" name="label" maxlength="60" placeholder="Des bonbons, un livre…">
+    <input id="label" name="label" maxlength="60" placeholder="Des bonbons, un livre, un cadeau…">
+    <fieldset class="seg"><legend>Besoin ou envie ?</legend>
+      <label><input type="radio" name="tag" value="besoin" required><span>🧰 Besoin<small>je ne peux pas faire sans</small></span></label>
+      <label><input type="radio" name="tag" value="envie"><span>✨ Envie<small>ça me fait plaisir</small></span></label>
+    </fieldset>
     <button class="btn btn-primary btn-big" type="submit">C'est noté</button>
   </form>
-  <p class="tip">💡 Avant d'acheter, demande-toi : besoin ou envie ?</p>
+  <p class="tip">💡 Une envie, ce n'est pas interdit ! C'est juste bien de savoir la reconnaître. Le pot Partager sert aux cadeaux et aux dons.</p>
 </section>"#,
         notice = notice(msg),
-        wallet = euros(wallet),
+        dep = euros(pots[1]),
+        par = euros(pots[3]),
     );
     layout("J'ai dépensé", "Accueil", &body)
+}
+
+// ---------- Ranger l'argent reçu ----------
+
+/// Répartition conseillée d'un montant : Dépenser, Épargner, Partager (le reste va à Épargner).
+pub fn split_amount(amount: i64, split: [i64; 3]) -> [i64; 3] {
+    let dep = amount * split[0] / 100;
+    let par = amount * split[2] / 100;
+    [dep, amount - dep - par, par]
+}
+
+fn plain_euros(cents: i64) -> String {
+    euros(cents).trim_end_matches(" €").to_string()
+}
+
+pub fn sort_page(available: i64, split: [i64; 3], msg: Option<&str>) -> String {
+    let form = if available <= 0 {
+        "<p>Rien à ranger pour l'instant. Quand tu recevras de l'argent, il arrivera ici.</p>".to_string()
+    } else {
+        let a = split_amount(available, split);
+        let inputs: String = Pot::SORTED
+            .iter()
+            .zip(a)
+            .zip(split)
+            .map(|((p, v), pct)| {
+                format!(
+                    r#"<div class="sort-row"><label for="s{k}">{icon} {label} <small class="muted">conseillé : {pct} %</small></label><input id="s{k}" name="{k}" inputmode="decimal" value="{v}" data-sort></div>"#,
+                    k = p.key(),
+                    icon = p.icon(),
+                    label = p.label(),
+                    v = plain_euros(v),
+                )
+            })
+            .collect();
+        format!(
+            r#"<form method="post" action="/ranger" class="form" data-total="{available}">
+  <p>Tu as <b>{amount}</b> à ranger. Voici la répartition conseillée par ton parent ; tu peux la changer.</p>
+  {inputs}
+  <p class="preview" data-rest aria-live="polite"></p>
+  <button class="btn btn-primary btn-big" type="submit">Ranger comme ça</button>
+  <div class="actions">
+    <button class="btn" type="submit" name="all" value="depenser">Tout dans 🛍️ Dépenser</button>
+    <button class="btn" type="submit" name="all" value="epargner">Tout dans 🐷 Épargner</button>
+  </div>
+</form>"#,
+            amount = euros(available),
+        )
+    };
+    let body = format!(
+        r#"{notice}
+<h1>Ranger mon argent</h1>
+<section class="card">{form}</section>
+<section class="card">
+  <h2>À quoi servent les pots ?</h2>
+  <ul class="plain">
+    <li>🛍️ <b>Dépenser</b> : pour les petits plaisirs et les achats de tous les jours.</li>
+    <li>🐷 <b>Épargner</b> : pour tes objectifs et pour investir. Il gagne des intérêts chaque mois.</li>
+    <li>💝 <b>Partager</b> : pour faire des cadeaux ou donner à une association.</li>
+  </ul>
+</section>"#,
+        notice = notice(msg),
+    );
+    layout("Ranger", "Accueil", &body)
 }
 
 // ---------- Objectifs ----------
 
 pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) -> String {
     let mut html = format!(
-        "{}<h1>Mes objectifs</h1><p class=\"muted\">Tirelire : <b>{}</b> · intérêts : {} par mois sur l'argent mis de côté</p>",
+        "{}<h1>Mes objectifs</h1><p class=\"muted\">🐷 Pot Épargner : <b>{}</b> · intérêts : {} par mois sur le pot Épargner et tes objectifs</p>",
         notice(msg),
         euros(wallet),
         format!("{:.1} %", s.interest_permille as f64 / 10.0).replace('.', ","),
@@ -320,7 +417,7 @@ pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) 
       <input name="amount" inputmode="decimal" placeholder="Montant" required aria-label="Montant à reprendre">
       <button class="btn" type="submit">Reprendre</button>
     </form>
-    <form method="post" action="/objectifs/{id}/abandon" onsubmit="return confirm('Abandonner cet objectif ? L\'argent reviendra dans ta tirelire.')">
+    <form method="post" action="/objectifs/{id}/abandon" onsubmit="return confirm('Abandonner cet objectif ? L\'argent reviendra dans ton pot Épargner.')">
       <button class="btn btn-ghost" type="submit">Abandonner l'objectif</button>
     </form>
   </details>
@@ -487,6 +584,7 @@ fn kind_label(k: &str) -> &'static str {
         "interets" => "Intérêts",
         "achat" => "Objectif acheté",
         "ajustement" => "Correction",
+        "tri" => "Rangement",
         "mise" => "Mise sur un projet",
         "gain" => "Résultat d'un projet",
         _ => "?",
@@ -512,11 +610,19 @@ pub fn moves_list(moves: &[Move], deletable: bool) -> String {
     for m in moves {
         let (amount, cls) = signed(m);
         let what = if m.label.is_empty() { kind_label(&m.kind).to_string() } else { m.label.clone() };
+        let pot = Pot::parse(&m.pot).map(|p| format!("{} {}", p.icon(), p.label())).unwrap_or_default();
         let sub = match (&m.goal, m.kind.as_str()) {
             (Some(g), "epargne" | "retrait" | "interets") => format!("{} · {}", kind_label(&m.kind), g),
-            _ => kind_label(&m.kind).to_string(),
+            (_, "tri") => kind_label(&m.kind).to_string(),
+            _ => format!("{} · {pot}", kind_label(&m.kind)),
         };
-        let del = if deletable && m.kind != "achat" {
+        let tag = match m.tag.as_deref() {
+            Some("besoin") => " <span class=\"badge\">🧰 besoin</span>",
+            Some("envie") => " <span class=\"badge\">✨ envie</span>",
+            _ => "",
+        };
+        let deletable_kind = ["poche", "cadeau", "depense", "epargne", "retrait", "interets", "ajustement"].contains(&m.kind.as_str());
+        let del = if deletable && deletable_kind {
             format!(
                 r#"<form method="post" action="/parent/mouvements/{}/annuler" onsubmit="return confirm('Annuler ce mouvement ?')"><button class="btn btn-ghost btn-sm" type="submit">Annuler</button></form>"#,
                 m.id
@@ -525,7 +631,7 @@ pub fn moves_list(moves: &[Move], deletable: bool) -> String {
             String::new()
         };
         html.push_str(&format!(
-            r#"<li><span><b>{what}</b><small>{day} · {sub}</small></span><span class="amt {cls}">{amount}</span>{del}</li>"#,
+            r#"<li><span><b>{what}{tag}</b><small>{day} · {sub}</small></span><span class="amt {cls}">{amount}</span>{del}</li>"#,
             what = esc(&what),
             day = esc(&fr_date(&m.day)),
             sub = esc(&sub),
@@ -544,7 +650,7 @@ pub fn history_page(moves: &[Move]) -> String {
 
 const DAYS: [&str; 7] = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"];
 
-pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg: Option<&str>) -> String {
+pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, msg: Option<&str>) -> String {
     let days: String = DAYS
         .iter()
         .enumerate()
@@ -558,7 +664,8 @@ pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg
 <h1>Espace parent</h1>
 <section class="card">
   <h2>Donner de l'argent</h2>
-  <p class="muted">Tirelire : {wallet}</p>
+  <p class="muted">L'argent donné arrive dans « à ranger » ; c'est elle qui le répartit dans ses pots.</p>
+  {pots}
   <form method="post" action="/parent/verser" class="form">
     <label for="kind">Type</label>
     <select id="kind" name="kind">
@@ -566,6 +673,8 @@ pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg
       <option value="poche">Argent de poche (en plus)</option>
       <option value="ajustement">Correction (+ ou -)</option>
     </select>
+    <label for="ppot">Pot (pour une correction seulement)</label>
+    <select id="ppot" name="pot">{pot_options}</select>
     <label for="pamount">Montant (une correction peut être négative : -2,50)</label>
     <input id="pamount" name="amount" inputmode="decimal" required placeholder="10">
     <label for="plabel">Libellé</label>
@@ -582,10 +691,20 @@ pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg
     <input id="allowance" name="allowance" inputmode="decimal" value="{allowance}">
     <label for="day">Versé le</label>
     <select id="day" name="day">{days}</select>
-    <label for="interest">Intérêts par mois sur l'argent des objectifs, en %</label>
+    <label for="interest">Intérêts par mois sur le pot Épargner et les objectifs, en %</label>
     <input id="interest" name="interest" inputmode="decimal" value="{interest}">
     <p class="muted small">Un taux généreux (1 à 3 % par mois) rend l'effet visible. Versés le 1er du mois.</p>
     <button class="btn btn-primary btn-big" type="submit">Enregistrer</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Répartition conseillée</h2>
+  <p class="muted small">Proposée chaque fois qu'elle range l'argent reçu. Elle peut la changer.</p>
+  <form method="post" action="/parent/repartition" class="form split">
+    <label>🛍️ Dépenser (%)<input name="depenser" type="number" min="0" max="100" value="{s0}"></label>
+    <label>🐷 Épargner (%)<input name="epargner" type="number" min="0" max="100" value="{s1}"></label>
+    <label>💝 Partager (%)<input name="partager" type="number" min="0" max="100" value="{s2}"></label>
+    <button class="btn" type="submit">Enregistrer</button>
   </form>
 </section>
 <section class="card">
@@ -607,7 +726,11 @@ pub fn parent_page(s: &Settings, wallet: i64, moves: &[Move], unlocked: i64, msg
 </section>
 <form method="post" action="/parent/quitter"><button class="btn btn-big" type="submit">Quitter l'espace parent</button></form>"#,
         notice = notice(msg),
-        wallet = euros(wallet),
+        pots = format!("{}<p class=\"muted small\">À ranger : {}</p>", pots_grid(&pots), euros(pots[0])),
+        pot_options = Pot::ALL.iter().map(|p| format!("<option value=\"{}\">{} {}</option>", p.key(), p.icon(), p.label())).collect::<String>(),
+        s0 = s.split[0],
+        s1 = s.split[1],
+        s2 = s.split[2],
         name = esc(&s.child_name),
         allowance = euros(s.allowance).trim_end_matches(" €"),
         interest = format!("{:.1}", s.interest_permille as f64 / 10.0).replace('.', ","),
@@ -632,6 +755,8 @@ mod tests {
         assert_eq!(parse_euros(" 12.05 € "), Some(1205));
         assert_eq!(parse_euros("3"), Some(300));
         assert_eq!(parse_euros(",5"), Some(50));
+        assert_eq!(split_amount(1000, [50, 40, 10]), [500, 400, 100]);
+        assert_eq!(split_amount(333, [50, 40, 10]), [166, 134, 33]);
         for bad in ["", "0", "-2", "1,234", "abc", "1e3", "99999999"] {
             assert_eq!(parse_euros(bad), None, "{bad}");
         }

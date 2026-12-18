@@ -41,7 +41,7 @@ fn offer_card(o: &Offer, bet: Option<&Bet>, savings: i64) -> String {
             euros(b.amount),
             fr_date(&o.matures.to_string())
         ),
-        None if savings <= 0 => "<p class=\"muted small\">Il te faut de l'argent dans ta tirelire pour miser.</p>".to_string(),
+        None if savings <= 0 => "<p class=\"muted small\">Il te faut de l'argent dans ton pot Épargner pour miser.</p>".to_string(),
         None => format!(
             r#"<details><summary>Miser sur ce projet</summary>
   <form method="post" action="/investir/projets/{slot}" class="form bet">
@@ -177,7 +177,7 @@ pub fn page(v: Invest) -> String {
 <p class="muted">Argent fictif : c'est pour apprendre. Investir, c'est prendre un risque : plus on peut gagner, plus on peut perdre.</p>
 <section>
   <h2>Les projets de la semaine</h2>
-  <p class="muted small">Chaque lundi, trois entreprises inventées te présentent un projet. Semaine du {monday}. Une mise par projet, avec l'argent de ta tirelire. L'argent est bloqué jusqu'au résultat.</p>
+  <p class="muted small">Chaque lundi, trois entreprises inventées te présentent un projet. Semaine du {monday}. Une mise par projet, avec l'argent de ton pot Épargner. L'argent est bloqué jusqu'au résultat.</p>
   {cards}
 </section>
 <section class="card">

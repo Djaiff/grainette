@@ -195,3 +195,23 @@ dl.facts dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
 .retiens { background: var(--soft); border-radius: 14px; padding: .5rem .7rem; }
 label.check { display: flex; gap: .6rem; align-items: center; font-weight: 600; }
 label.check input { width: 1.3rem; height: 1.3rem; min-height: 0; accent-color: var(--accent); }
+
+/* Pots */
+.pots { display: grid; grid-template-columns: repeat(3, 1fr); gap: .45rem; margin: .2rem 0 .7rem; }
+.pot { background: var(--soft); border-radius: 16px; padding: .5rem .3rem; display: flex; flex-direction: column; align-items: center; }
+.pot span { font-size: 1.4rem; line-height: 1.2; }
+.pot b { font-variant-numeric: tabular-nums; }
+.pot small { color: var(--muted); font-size: .75rem; font-weight: 600; }
+.to-sort { display: block; background: var(--accent); color: var(--accent-text); border-radius: 16px; padding: .6rem .8rem; margin: 0 0 .7rem; text-decoration: none; font-weight: 600; }
+fieldset.seg { border: 0; padding: 0; margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
+fieldset.seg legend { grid-column: 1 / -1; }
+fieldset.seg label { margin: 0; cursor: pointer; }
+fieldset.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+fieldset.seg span { display: flex; flex-direction: column; border: 2px solid var(--line); border-radius: 16px; padding: .6rem .75rem; font-weight: 700; }
+fieldset.seg small { font-weight: 500; color: var(--muted); font-size: .8rem; }
+fieldset.seg input:checked + span { border-color: var(--accent); background: var(--soft); }
+fieldset.seg input:focus-visible + span { outline: 3px solid var(--accent); }
+.sort-row label { display: block; font-weight: 700; margin: .7rem 0 .3rem; }
+form.split { display: grid; grid-template-columns: repeat(3, 1fr); gap: .5rem; align-items: end; }
+form.split label { margin: 0; font-size: .85rem; }
+form.split .btn { grid-column: 1 / -1; }

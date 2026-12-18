@@ -41,4 +41,24 @@
     var over = form.querySelector("[data-over]");
     if (over) over.hidden = !(c > Number(input.dataset.max));
   });
+
+  // Ranger : « reste à ranger » en direct.
+  function sortPreview(form) {
+    var total = Number(form.dataset.total), sum = 0, bad = false;
+    form.querySelectorAll("input[data-sort]").forEach(function (i) {
+      var v = i.value.trim() === "" ? 0 : cents(i.value);
+      if (isNaN(v)) bad = true; else sum += v;
+    });
+    var out = form.querySelector("[data-rest]");
+    if (bad) out.textContent = "Un des montants n'est pas valide. Exemple : 2,50";
+    else if (sum > total) out.textContent = "C'est " + euros(sum - total) + " de trop.";
+    else if (sum < total) out.textContent = "Il restera " + euros(total - sum) + " à ranger plus tard.";
+    else out.textContent = "Tout est réparti : " + euros(total) + ".";
+  }
+  document.addEventListener("input", function (e) {
+    if (e.target.matches && e.target.matches("input[data-sort]")) sortPreview(e.target.form);
+  });
+  document.addEventListener("DOMContentLoaded", function () {
+    document.querySelectorAll("form[data-total]").forEach(sortPreview);
+  });
 })();

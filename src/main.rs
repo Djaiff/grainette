@@ -108,7 +108,7 @@ async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let goals = db::goals(&conn)?;
     html(views::home(views::Home {
         settings: &s,
-        wallet: db::wallet(&conn)?,
+        pots: db::pots(&conn)?,
         goals: &goals,
         month: db::month_summary(&conn, today)?,
         lesson: lesson_of_week(&conn, &s, today)?,
@@ -117,36 +117,89 @@ async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
 }
 
 async fn spend_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
-    let wallet = db::wallet(&st.conn())?;
-    html(views::spend_page(wallet, msg(&q)))
+    html(views::spend_page(db::pots(&st.conn())?, msg(&q)))
 }
 
 #[derive(Deserialize)]
-struct AmountForm {
+struct SpendForm {
     amount: String,
     #[serde(default)]
     label: String,
+    #[serde(default)]
+    pot: String,
+    #[serde(default)]
+    tag: String,
 }
 
 fn clean(s: &str, max: usize) -> String {
     s.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
-async fn spend(State(st): State<Shared>, Form(f): Form<AmountForm>) -> Page {
+async fn spend(State(st): State<Shared>, Form(f): Form<SpendForm>) -> Page {
     let Some(amount) = views::parse_euros(&f.amount) else { return to("/depense", "montant") };
+    let pot = match db::Pot::parse(&f.pot) {
+        Some(p @ (db::Pot::Depenser | db::Pot::Partager)) => p,
+        _ => db::Pot::Depenser,
+    };
+    let Some(tag) = ["besoin", "envie"].into_iter().find(|t| *t == f.tag) else { return to("/depense", "tag") };
     let conn = st.conn();
-    if amount > db::wallet(&conn)? {
+    if amount > db::pot(&conn, pot)? {
         return to("/depense", "trop");
     }
-    db::add_move(&conn, st.today(), "depense", amount, &clean(&f.label, 60), None, "enfant")?;
+    db::add_move_in(&conn, st.today(), "depense", amount, &clean(&f.label, 60), None, "enfant", pot, Some(tag))?;
     to("/", "depense")
+}
+
+async fn sort_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    let s = refresh(&mut conn, today)?;
+    html(views::sort_page(db::pot(&conn, db::Pot::ARanger)?, s.split, msg(&q)))
+}
+
+#[derive(Deserialize)]
+struct SortForm {
+    #[serde(default)]
+    all: String,
+    #[serde(default)]
+    depenser: String,
+    #[serde(default)]
+    epargner: String,
+    #[serde(default)]
+    partager: String,
+}
+
+/// Montant facultatif : vide ou 0 -> 0.
+fn opt_euros(s: &str) -> Option<i64> {
+    let t = s.trim();
+    if t.is_empty() || t == "0" { Some(0) } else { views::parse_euros(t) }
+}
+
+async fn sort(State(st): State<Shared>, Form(f): Form<SortForm>) -> Page {
+    let mut conn = st.conn();
+    let available = db::pot(&conn, db::Pot::ARanger)?;
+    let amounts = match f.all.as_str() {
+        "depenser" => [available, 0, 0],
+        "epargner" => [0, available, 0],
+        _ => match (opt_euros(&f.depenser), opt_euros(&f.epargner), opt_euros(&f.partager)) {
+            (Some(a), Some(b), Some(c)) => [a, b, c],
+            _ => return to("/ranger", "montant"),
+        },
+    };
+    if amounts.iter().sum::<i64>() > available {
+        return to("/ranger", "trop");
+    }
+    if !db::sort(&mut conn, st.today(), amounts)? {
+        return to("/ranger", "montant");
+    }
+    to("/", "range")
 }
 
 async fn goals_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
     let s = refresh(&mut conn, today)?;
-    html(views::goals_page(&db::goals(&conn)?, db::wallet(&conn)?, &s, msg(&q)))
+    html(views::goals_page(&db::goals(&conn)?, db::pot(&conn, db::Pot::Epargner)?, &s, msg(&q)))
 }
 
 #[derive(Deserialize)]
@@ -183,7 +236,7 @@ async fn goal_action(State(st): State<Shared>, Path((id, action)): Path<(i64, St
     match action.as_str() {
         "epargne" | "retrait" => {
             let Some(amount) = views::parse_euros(&f.amount) else { return to("/objectifs", "montant") };
-            let available = if action == "epargne" { db::wallet(&conn)? } else { g.saved };
+            let available = if action == "epargne" { db::pot(&conn, db::Pot::Epargner)? } else { g.saved };
             if amount > available {
                 return to("/objectifs", "trop");
             }
@@ -246,7 +299,7 @@ async fn invest_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     html(invest::page(invest::Invest {
         on: s.invest_on,
         today,
-        savings: db::wallet(&conn)?,
+        savings: db::pot(&conn, db::Pot::Epargner)?,
         offers: &projects::offers(s.seed, week),
         this_week: &projects::bets_of_week(&conn, week)?,
         running: &projects::running(&conn)?,
@@ -282,7 +335,7 @@ async fn parent_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
     let s = refresh(&mut conn, today)?;
-    html(views::parent_page(&s, db::wallet(&conn)?, &db::moves(&conn, 50)?, db::lessons_unlocked(&s, today), msg(&q)))
+    html(views::parent_page(&s, db::pots(&conn)?, &db::moves(&conn, 50)?, db::lessons_unlocked(&s, today), msg(&q)))
 }
 
 #[derive(Deserialize)]
@@ -291,6 +344,8 @@ struct Deposit {
     amount: String,
     #[serde(default)]
     label: String,
+    #[serde(default)]
+    pot: String,
 }
 
 async fn parent_deposit(State(st): State<Shared>, Form(f): Form<Deposit>) -> Page {
@@ -304,13 +359,15 @@ async fn parent_deposit(State(st): State<Shared>, Form(f): Form<Deposit>) -> Pag
     };
     let Some(mut amount) = views::parse_euros(raw) else { return to("/parent", "montant") };
     let conn = st.conn();
+    // L'argent donné arrive dans « à ranger » ; une correction vise un pot précis.
+    let pot = if f.kind == "ajustement" { db::Pot::parse(&f.pot).unwrap_or(db::Pot::ARanger) } else { db::Pot::ARanger };
     if negative {
-        if amount > db::wallet(&conn)? {
+        if amount > db::pot(&conn, pot)? {
             return to("/parent", "trop");
         }
         amount = -amount;
     }
-    db::add_move(&conn, st.today(), &f.kind, amount, &clean(&f.label, 60), None, "parent")?;
+    db::add_move_in(&conn, st.today(), &f.kind, amount, &clean(&f.label, 60), None, "parent", pot, None)?;
     to("/parent", "verse")
 }
 
@@ -356,14 +413,35 @@ async fn parent_invest(State(st): State<Shared>, Form(f): Form<Toggle>) -> Page 
     to("/parent", "reglages")
 }
 
+#[derive(Deserialize)]
+struct SplitForm {
+    depenser: i64,
+    epargner: i64,
+    partager: i64,
+}
+
+async fn parent_split(State(st): State<Shared>, Form(f): Form<SplitForm>) -> Page {
+    let split = [f.depenser, f.epargner, f.partager];
+    if split.iter().any(|v| !(0..=100).contains(v)) || split.iter().sum::<i64>() != 100 {
+        return to("/parent", "cent");
+    }
+    let conn = st.conn();
+    db::settings(&conn, st.today())?;
+    db::save_split(&conn, split)?;
+    to("/parent", "reglages")
+}
+
 async fn parent_unlock(State(st): State<Shared>) -> Page {
     db::unlock_next_lesson(&st.conn())?;
     to("/parent", "lecon")
 }
 
 async fn parent_cancel_move(State(st): State<Shared>, Path(id): Path<i64>) -> Page {
-    db::delete_move(&st.conn(), id)?;
-    to("/parent", "annule")
+    if db::delete_move(&mut st.conn(), id)? {
+        to("/parent", "annule")
+    } else {
+        to("/parent", "impossible")
+    }
 }
 
 // ---------- Fichiers statiques ----------
@@ -388,6 +466,7 @@ fn app(state: Shared) -> Router {
     Router::new()
         .route("/", get(home))
         .route("/depense", get(spend_page).post(spend))
+        .route("/ranger", get(sort_page).post(sort))
         .route("/objectifs", get(goals_page).post(new_goal))
         .route("/objectifs/{id}/{action}", post(goal_action))
         .route("/lecons", get(lessons_page))
@@ -396,6 +475,7 @@ fn app(state: Shared) -> Router {
         .route("/investir", get(invest_page))
         .route("/investir/projets/{slot}", post(project_bet))
         .route("/parent/investir", post(parent_invest))
+        .route("/parent/repartition", post(parent_split))
         .route("/parent", get(parent_page))
         .route("/parent/login", get(auth::parent_login_page).post(auth::parent_login))
         .route("/parent/quitter", post(auth::parent_logout))

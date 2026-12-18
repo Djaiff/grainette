@@ -123,18 +123,29 @@ async fn a_child_saves_spends_and_reaches_a_goal() {
     let (_, h, _) = send(&r, post("/parent/reglages", "", "name=L%C3%A9a&allowance=5&day=6&interest=2")).await;
     assert_eq!(location(&h), "/parent?m=reglages");
     let (_, _, home) = send(&r, get("/", "")).await;
-    assert!(home.contains("Bonjour Léa") && home.contains("20 €"));
+    assert!(home.contains("Bonjour Léa") && home.contains("20 €") && home.contains("à ranger"));
 
-    // Dépense trop grosse refusée, puis dépense normale.
-    let (_, h, _) = send(&r, post("/depense", "", "amount=25&label=Jeu")).await;
+    // Elle range ses 20 € : la répartition conseillée est proposée, elle la change.
+    let (_, _, page) = send(&r, get("/ranger", "")).await;
+    assert!(page.contains("value=\"10\"") && page.contains("value=\"8\"") && page.contains("value=\"2\""));
+    let (_, h, _) = send(&r, post("/ranger", "", "depenser=10&epargner=15&partager=0")).await;
+    assert_eq!(location(&h), "/ranger?m=trop");
+    let (_, h, _) = send(&r, post("/ranger", "", "depenser=5&epargner=15&partager=")).await;
+    assert_eq!(location(&h), "/?m=range");
+    assert_eq!(db::pots(&st.conn()).unwrap(), [0, 500, 1500, 0]);
+
+    // Dépense trop grosse refusée, besoin ou envie obligatoire, puis dépense normale.
+    let (_, h, _) = send(&r, post("/depense", "", "amount=6&label=Jeu&tag=envie")).await;
     assert_eq!(location(&h), "/depense?m=trop");
-    send(&r, post("/depense", "", "amount=2%2C50&label=Bonbons")).await;
+    let (_, h, _) = send(&r, post("/depense", "", "amount=2&label=Jeu")).await;
+    assert_eq!(location(&h), "/depense?m=tag");
+    send(&r, post("/depense", "", "amount=2%2C50&label=Bonbons&pot=depenser&tag=envie")).await;
 
     // Objectif : 15 €, on y met 15 €, on l'achète.
     let (_, h, _) = send(&r, post("/objectifs", "", "name=Livre&icon=%F0%9F%93%9A&target=15")).await;
     assert_eq!(location(&h), "/objectifs?m=objectif");
     let (_, h, _) = send(&r, post("/objectifs/1/epargne", "", "amount=18")).await;
-    assert_eq!(location(&h), "/objectifs?m=trop", "17,50 € seulement dans la tirelire");
+    assert_eq!(location(&h), "/objectifs?m=trop", "15 € seulement dans le pot Épargner");
     send(&r, post("/objectifs/1/epargne", "", "amount=15")).await;
     let (_, _, page) = send(&r, get("/objectifs", "")).await;
     assert!(page.contains("Je l&#39;ai acheté") || page.contains("Je l'ai acheté"));
@@ -146,7 +157,7 @@ async fn a_child_saves_spends_and_reaches_a_goal() {
     assert!(home.contains("2,50 €"), "il reste 20 - 2,50 - 15 = 2,50 €");
 
     let (_, _, hist) = send(&r, get("/historique", "")).await;
-    assert!(hist.contains("Bonbons") && hist.contains("-2,50 €") && hist.contains("Mamie"));
+    assert!(hist.contains("Bonbons") && hist.contains("-2,50 €") && hist.contains("Mamie") && hist.contains("✨ envie"));
 }
 
 #[tokio::test]
@@ -173,7 +184,7 @@ async fn parent_can_correct_and_cancel() {
     let st = state(false, "2027-01-04");
     let r = router(st.clone());
     send(&r, post("/parent/verser", "", "kind=cadeau&amount=10")).await;
-    let (_, h, _) = send(&r, post("/parent/verser", "", "kind=ajustement&amount=-3")).await;
+    let (_, h, _) = send(&r, post("/parent/verser", "", "kind=ajustement&amount=-3&pot=a_ranger")).await;
     assert_eq!(location(&h), "/parent?m=verse");
     assert_eq!(db::wallet(&st.conn()).unwrap(), 700);
     let (_, h, _) = send(&r, post("/parent/verser", "", "kind=cadeau&amount=-3")).await;
@@ -182,6 +193,10 @@ async fn parent_can_correct_and_cancel() {
     assert_eq!(db::wallet(&st.conn()).unwrap(), 1000);
     let (_, h, _) = send(&r, post("/parent/reglages", "", "name=x&allowance=5&day=6&interest=50")).await;
     assert_eq!(location(&h), "/parent?m=montant", "intérêts plafonnés à 10 %");
+    let (_, h, _) = send(&r, post("/parent/repartition", "", "depenser=50&epargner=40&partager=20")).await;
+    assert_eq!(location(&h), "/parent?m=cent");
+    send(&r, post("/parent/repartition", "", "depenser=30&epargner=60&partager=10")).await;
+    assert_eq!(db::settings(&st.conn(), day("2027-01-04")).unwrap().split, [30, 60, 10]);
 }
 
 #[test]
@@ -196,6 +211,7 @@ async fn investing_in_a_weekly_project() {
     let st = state(false, "2027-01-06");
     let r = router(st.clone());
     send(&r, post("/parent/verser", "", "kind=cadeau&amount=10&label=Mamie")).await;
+    send(&r, post("/ranger", "", "all=epargner")).await;
     let (_, _, page) = send(&r, get("/investir", "")).await;
     assert!(page.contains("Les projets de la semaine") && page.contains("Notre projet"));
     assert!(page.contains("Une estimation n'est pas une promesse"));
