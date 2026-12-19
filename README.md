@@ -2,7 +2,7 @@
 
 Une app pour apprendre à gérer son argent, pensée pour une enfant de 10 ans et pour le
 téléphone : une tirelire, des objectifs d'épargne qui font pousser une plante, et une
-petite leçon par semaine avec un quiz.
+petites leçons chaque jour avec un quiz.
 
 ## Ce que fait l'enfant
 
@@ -23,7 +23,7 @@ petite leçon par semaine avec un quiz.
   - trois fusées (Tortue, Comète, Supernova) dont le prix change chaque jour, avec leur
     courbe sur 30 jours, « J'ai mis / Ça vaut / Résultat », achat et revente.
   Les risques et les pertes possibles sont toujours affichés avant de miser.
-- **Leçons** : 15 leçons courtes, une nouvelle chaque semaine : d'où vient l'argent,
+- **Leçons** : 15 leçons courtes, trois nouvelles chaque jour (réglable) : d'où vient l'argent,
   besoin ou envie, épargne, objectif, risque, diversification, comparer les prix,
   publicité, intérêts, effet boule de neige, partager son argent, budget, emprunter,
   argent dans les jeux et arnaques, entreprises et actions. Chaque leçon a une chose à
@@ -39,7 +39,7 @@ petite leçon par semaine avec un quiz.
   pots (50 / 40 / 10 par défaut).
 - Ouvrir ou fermer l'onglet Investir. Les gains et les pertes comptent dans sa tirelire :
   si elle gagne, au parent d'honorer la différence en vrai argent.
-- Débloquer la leçon suivante sans attendre, annuler un mouvement saisi par erreur (refusé
+- Choisir combien de leçons se débloquent chaque jour (1 à 15, 3 par défaut), débloquer la leçon suivante sans attendre, annuler un mouvement saisi par erreur (refusé
   s'il ferait passer un pot sous zéro).
 
 L'espace parent se referme seul après 30 minutes. Cinq codes faux bloquent 15 minutes.
