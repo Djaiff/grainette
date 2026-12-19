@@ -49,7 +49,18 @@ pub fn parse_euros(s: &str) -> Option<i64> {
     (total > 0 && total <= 1_000_000).then_some(total)
 }
 
-pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// Empreinte de la feuille de style et du script : change dès qu'ils changent, pour que le
+/// téléphone ne garde pas une ancienne version en cache (ils sont gardés un jour).
+pub fn assets_version() -> &'static str {
+    static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    V.get_or_init(|| {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a
+        for b in include_str!("../assets/app.css").bytes().chain(include_str!("../assets/app.js").bytes()) {
+            h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{h:016x}")
+    })
+}
 
 pub const ICONS: &[&str] = &["🎁", "🚲", "📚", "🎮", "🧸", "🎨", "⚽", "🎧", "👟", "🐶", "🎢", "🎸", "📱", "🧩", "💝"];
 
@@ -65,10 +76,11 @@ fn head(title: &str) -> String {
   <meta name="theme-color" content="#0f1d45" media="(prefers-color-scheme: dark)">
   <title>Grainette · {title}</title>
   <script>try{{var t=localStorage.getItem("grainette-theme");if(t)document.documentElement.setAttribute("data-theme",t)}}catch(e){{}}var h=new Date().getHours();document.documentElement.setAttribute("data-sky",h<6||h>=21?"night":h<9?"dawn":h>=18?"dusk":"day");</script>
-  <link rel="stylesheet" href="/static/app.css?v={VERSION}">
-  <script src="/static/app.js?v={VERSION}" defer></script>
+  <link rel="stylesheet" href="/static/app.css?v={v}">
+  <script src="/static/app.js?v={v}" defer></script>
 </head>"##,
         title = esc(title),
+        v = assets_version(),
     )
 }
 

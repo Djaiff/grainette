@@ -479,3 +479,12 @@ async fn child_edits_and_deletes_a_goal() {
     let (st2, _, _) = send(&r, post("/objectifs/1/modifier", "", "name=X&target=5")).await;
     assert_eq!(st2, StatusCode::NOT_FOUND, "un objectif supprimé ne se modifie plus");
 }
+
+#[tokio::test]
+async fn pages_link_assets_by_content_hash() {
+    let r = router(state(false, "2027-01-04"));
+    let (_, _, page) = send(&r, get("/", "")).await;
+    let v = crate::views::assets_version();
+    assert_eq!(v.len(), 16);
+    assert!(page.contains(&format!("/static/app.css?v={v}")) && page.contains(&format!("/static/app.js?v={v}")));
+}
