@@ -12,7 +12,9 @@ pub fn svg(p: f64, size: u32, label: &str) -> String {
         r##"<svg class="plant" width="{size}" viewBox="0 0 120 190" role="img" aria-label="{label}">
 <ellipse cx="60" cy="186" rx="34" ry="3" class="plant-shadow"/>
 <path d="M30 150 H90 L83 184 H37 Z" class="pot"/>
+<path d="M36 156 H44 L41 180 H38 Z" class="shine"/>
 <rect x="26" y="144" width="68" height="10" rx="3" class="pot-rim"/>
+<g class="sway">
 <path d="M60 {ground} C 57 {c1:.1}, 63 {c2:.1}, 60 {top:.1}" class="stem"/>"##,
         c1 = ground - h * 0.35,
         c2 = ground - h * 0.7,
@@ -28,7 +30,9 @@ pub fn svg(p: f64, size: u32, label: &str) -> String {
         let (dir, rot) = if i % 2 == 0 { (-1.0, -30.0) } else { (1.0, 30.0) };
         let x = 60.0 + dir * 13.0;
         s.push_str(&format!(
-            r#"<ellipse cx="{x:.1}" cy="{y:.1}" rx="13" ry="6" transform="rotate({rot} {x:.1} {y:.1})" class="leaf"/>"#
+            r#"<ellipse cx="{x:.1}" cy="{y:.1}" rx="13" ry="6" transform="rotate({rot} {x:.1} {y:.1})" class="leaf"/><path d="M{x0:.1} {y:.1} H{x1:.1}" transform="rotate({rot} {x:.1} {y:.1})" class="vein"/>"#,
+            x0 = x - 10.0,
+            x1 = x + 10.0,
         ));
     }
     if p >= 1.0 {
@@ -38,10 +42,18 @@ pub fn svg(p: f64, size: u32, label: &str) -> String {
             s.push_str(&format!(r#"<circle cx="{x:.1}" cy="{y:.1}" r="8" class="petal"/>"#));
         }
         s.push_str(&format!(r#"<circle cx="60" cy="{top:.1}" r="7" class="heart"/>"#));
+        // Petites étincelles autour de la fleur.
+        for (dx, dy, d) in [(-24.0, -14.0, "0s"), (22.0, -20.0, ".8s"), (26.0, 8.0, "1.6s")] {
+            s.push_str(&format!(
+                r#"<path d="M{x} {y} l2 5 5 2 -5 2 -2 5 -2 -5 -5 -2 5 -2 z" class="sparkle" style="animation-delay:{d}"/>"#,
+                x = 60.0 + dx,
+                y = top + dy - 7.0,
+            ));
+        }
     } else if p > 0.05 {
         s.push_str(&format!(r#"<circle cx="60" cy="{top:.1}" r="4" class="bud"/>"#));
     }
-    s.push_str("</svg>");
+    s.push_str("</g></svg>");
     s
 }
 

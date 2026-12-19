@@ -662,6 +662,14 @@ async fn static_js() -> Response {
     asset("text/javascript; charset=utf-8", include_str!("../assets/app.js"))
 }
 
+async fn font_baloo() -> Response {
+    ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], &include_bytes!("../assets/fonts/baloo2.woff2")[..]).into_response()
+}
+
+async fn font_nunito() -> Response {
+    ([(header::CONTENT_TYPE, "font/woff2"), (header::CACHE_CONTROL, "public, max-age=31536000, immutable")], &include_bytes!("../assets/fonts/nunito.woff2")[..]).into_response()
+}
+
 async fn health() -> &'static str {
     "ok"
 }
@@ -697,6 +705,8 @@ fn app(state: Shared) -> Router {
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/static/app.css", get(static_css))
         .route("/static/app.js", get(static_js))
+        .route("/static/baloo2.woff2", get(font_baloo))
+        .route("/static/nunito.woff2", get(font_nunito))
         .route("/health", get(health))
         .layer(axum::middleware::from_fn_with_state(state.clone(), auth::guard))
         .with_state(state)

@@ -61,10 +61,10 @@ fn head(title: &str) -> String {
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <meta name="theme-color" content="#fff8ec" media="(prefers-color-scheme: light)">
-  <meta name="theme-color" content="#14181a" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#8fd3ff" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0f1d45" media="(prefers-color-scheme: dark)">
   <title>Grainette · {title}</title>
-  <script>try{{var t=localStorage.getItem("grainette-theme");if(t)document.documentElement.setAttribute("data-theme",t)}}catch(e){{}}</script>
+  <script>try{{var t=localStorage.getItem("grainette-theme");if(t)document.documentElement.setAttribute("data-theme",t)}}catch(e){{}}var h=new Date().getHours();document.documentElement.setAttribute("data-sky",h<6||h>=21?"night":h<9?"dawn":h>=18?"dusk":"day");</script>
   <link rel="stylesheet" href="/static/app.css?v={VERSION}">
   <script src="/static/app.js?v={VERSION}" defer></script>
 </head>"##,
@@ -92,6 +92,7 @@ pub fn layout(title: &str, active: &str, body: &str) -> String {
         r#"{head}
 <body>
   <header class="top">
+    <span class="stars" aria-hidden="true"></span>
     <a class="brand" href="/">🌱 Grainette</a>
     <button class="icon-btn" type="button" data-theme-toggle aria-label="Thème clair ou sombre" title="Thème clair ou sombre">🌗</button>
     <a class="icon-btn" href="/parent" aria-label="Espace parent" title="Espace parent">🔒</a>
@@ -237,14 +238,14 @@ pub fn home(h: Home) -> String {
     let goals_html: String = goals
         .iter()
         .map(|g| {
+            let p = progress(g);
             format!(
-                r#"<a class="goal-mini" href="/objectifs#g{id}"><span class="gi">{icon}</span><div class="gn">{name}<small>{saved} sur {target}</small>{bar}</div></a>"#,
+                r#"<a href="/objectifs#g{id}">{plant}<span class="tag"><b>{icon} {name}</b><small>{pct} %</small></span></a>"#,
                 id = g.id,
+                plant = plant::svg(p, 96, &format!("{} : {} sur {}", g.name, euros(g.saved), euros(g.target))),
                 icon = esc(&g.icon),
                 name = esc(&g.name),
-                saved = euros(g.saved),
-                target = euros(g.target),
-                bar = bar(progress(g)),
+                pct = (p.min(1.0) * 100.0).floor(),
             )
         })
         .collect();
@@ -269,16 +270,13 @@ pub fn home(h: Home) -> String {
   {total}
   <div class="actions">
     <a class="btn btn-big" href="/depense">💸 J'ai dépensé</a>
-    <a class="btn btn-big btn-primary" href="/objectifs">🌱 Je mets de côté</a>
+    <a class="btn btn-big btn-coral" href="/objectifs">🌱 Je mets de côté</a>
   </div>
 </section>
-<section class="card garden">
-  {plant}
-  <div>
-    <h2>Ta plante</h2>
-    <p class="muted">{plant_caption}</p>
-    {goals_html}
-  </div>
+<section class="garden-scene">
+  <h2>Mon jardin</h2>
+  <p class="caption">{plant_caption}</p>
+  <div class="bed">{bed}</div>
 </section>
 {lesson}
 <a class="card lesson-card" href="/futur"><span class="big-icon">🔮</span><span><small>Combien j'aurai plus tard ?</small><b>La machine à futur</b></span></a>
@@ -295,7 +293,11 @@ pub fn home(h: Home) -> String {
         to_sort = to_sort(h.pots[0]),
         total = total_line(h.pots.iter().sum(), goals.iter().map(|g| g.saved).sum(), h.invested, h.invest_result),
         pots = pots_grid(&h.pots, h.settings.share_on),
-        plant = plant::svg(p, 120, &plant_caption),
+        bed = if goals.is_empty() {
+            format!(r#"<a href="/objectifs">{}<span class="tag"><b>Planter une graine</b></span></a>"#, plant::svg(0.0, 96, &plant_caption))
+        } else {
+            goals_html
+        },
         received = euros(received),
         spent = euros(spent),
         interest = euros(interest),
