@@ -386,11 +386,17 @@ struct FutureQuery {
 }
 
 async fn future_page(State(st): State<Shared>, Query(q): Query<FutureQuery>) -> Page {
-    let s = db::settings(&st.conn(), st.today())?;
-    // Curseurs : 0,50 € à 10 € par pas de 0,50 € ; 1 à 36 mois.
-    let weekly = q.semaine.and_then(|v| v.parse::<i64>().ok()).map(|v| (v.clamp(50, 1000) + 25) / 50 * 50).unwrap_or(200);
+    let conn = st.conn();
+    let s = db::settings(&conn, st.today())?;
+    // Point de départ : son épargne actuelle, pot Épargner et objectifs en cours.
+    let start = db::pots(&conn)?[2] + db::goals(&conn)?.iter().filter(|g| g.done_at.is_none()).map(|g| g.saved).sum::<i64>();
+    // Par défaut : la part Épargner de son argent de poche, sinon 2 €.
+    let usual = if s.allowance > 0 { s.allowance * s.split[1] / 100 } else { 200 };
+    // Curseurs : 0 à 10 € par pas de 0,50 € ; 1 à 36 mois.
+    let step = |v: i64| (v.clamp(0, 1000) + 25) / 50 * 50;
+    let weekly = q.semaine.and_then(|v| v.parse::<i64>().ok()).map(step).unwrap_or_else(|| step(usual));
     let months = q.mois.and_then(|v| v.parse::<u32>().ok()).map(|v| v.clamp(1, 36)).unwrap_or(12);
-    html(future::page(weekly, months, s.interest_permille))
+    html(future::page(start, weekly, months, s.interest_permille))
 }
 
 async fn history(State(st): State<Shared>) -> Page {
