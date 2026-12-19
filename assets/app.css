@@ -194,6 +194,7 @@ ul.lessons a, ul.lessons li.locked > span {
 }
 ul.lessons .lt { flex: 1; font-weight: 700; }
 ul.lessons li.locked { opacity: .55; }
+h2.part { font-size: 1.15rem; margin: 1.2rem 0 .6rem; }
 .badge { font-size: .75rem; font-weight: 700; padding: .15rem .55rem; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
 .badge.ok { color: var(--pos); } .badge.new { background: var(--accent); color: var(--accent-text); }
 
