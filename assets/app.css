@@ -232,7 +232,8 @@ body:has(main.login) { min-height: 100vh; padding: 1rem; background: linear-grad
 h3 { font-size: 1.08rem; margin: 0; }
 .offer-head { display: flex; gap: .7rem; align-items: center; margin-bottom: .3rem; }
 .risk { font-size: .78rem; font-weight: 700; padding: .1rem .55rem; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
-.risk.r1 { color: var(--pos); } .risk.r3 { color: var(--neg); }
+.risk.r0, .risk.r1 { color: var(--pos); } .risk.r3 { color: var(--neg); }
+.must { background: color-mix(in srgb, var(--sun) 22%, var(--card)); border-radius: 16px; padding: .7rem .9rem; }
 dl.facts { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem; margin: .6rem 0 0; }
 dl.facts > div { background: var(--soft); border-radius: 14px; padding: .45rem .6rem; }
 dl.facts dt { font-size: .75rem; color: var(--muted); font-weight: 600; }
@@ -375,6 +376,7 @@ fieldset.question legend { padding: 0; }
 
   main[data-page="Investir"] > section:not(.card) { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 1rem; align-items: start; }
   main[data-page="Investir"] > section:not(.card) > :not(article) { grid-column: 1 / -1; }
+  main[data-page="Investir"] > section.projects { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
   ul.lessons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .8rem; }
   main[data-page="Historique"], main[data-page="Leçons"] > .lesson, main[data-page="Leçons"] > article { max-width: 60rem; }
@@ -384,3 +386,4 @@ fieldset.question legend { padding: 0; }
   main[data-page="Accueil"] > .garden-scene { grid-column: span 2; }
   ul.lessons { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+.sources ul { margin: .4rem 0 0; padding-left: 1.2rem; } .sources li { margin: .3rem 0; }

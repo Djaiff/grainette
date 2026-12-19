@@ -92,6 +92,7 @@ fn refresh(conn: &mut Connection, today: NaiveDate) -> rusqlite::Result<db::Sett
     if !s.share_on {
         db::empty_share_pot(conn, today)?;
     }
+    db::enforce_weekly_bet(conn, &s, today)?;
     projects::settle(conn, s.seed, today)?;
     Ok(s)
 }
@@ -123,6 +124,7 @@ async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
         goals: &goals,
         month: db::month_summary(&conn, today)?,
         lesson: lesson_of_week(&conn, &s, today)?,
+        bet_due: s.invest_on && s.bet_min > 0 && projects::bets_of_week(&conn, projects::week_of(today))?.is_empty(),
         msg: msg(&q),
     }))
 }
@@ -370,6 +372,7 @@ async fn invest_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
         results: &projects::results(&conn, 6)?,
         rockets: invest::rockets_section(&rockets, savings),
         msg: msg(&q),
+        bet_min: s.bet_min,
     }))
 }
 
@@ -583,10 +586,27 @@ struct Toggle {
     on: Option<String>,
 }
 
-async fn parent_invest(State(st): State<Shared>, Form(f): Form<Toggle>) -> Page {
+#[derive(Deserialize)]
+struct InvestForm {
+    #[serde(default)]
+    on: Option<String>,
+    /// Mise minimum obligatoire chaque semaine, en euros (vide ou 0 : pas obligatoire).
+    #[serde(default)]
+    bet_min: Option<String>,
+}
+
+async fn parent_invest(State(st): State<Shared>, Form(f): Form<InvestForm>) -> Page {
     let conn = st.conn();
     db::settings(&conn, st.today())?;
     db::save_invest_on(&conn, f.on.is_some())?;
+    if let Some(v) = f.bet_min.as_deref() {
+        let v = v.trim();
+        let cents = if v.is_empty() { Some(0) } else { views::parse_euros(v).or_else(|| (v == "0").then_some(0)) };
+        match cents {
+            Some(c) if (0..=10_000).contains(&c) => db::save_bet_min(&conn, c)?,
+            _ => return to("/parent", "montant"),
+        }
+    }
     to("/parent", "reglages")
 }
 

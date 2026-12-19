@@ -190,6 +190,8 @@ pub struct Home<'a> {
     pub month: (i64, i64, i64),
     pub lesson: Option<&'a Lesson>,
     pub msg: Option<&'a str>,
+    /// Mise obligatoire de la semaine pas encore faite.
+    pub bet_due: bool,
 }
 
 fn active(goals: &[Goal]) -> impl Iterator<Item = &Goal> {
@@ -280,7 +282,7 @@ pub fn home(h: Home) -> String {
   <p class="caption">{plant_caption}</p>
   <div class="bed">{bed}</div>
 </section>
-{lesson}
+{bet}{lesson}
 <a class="card lesson-card" href="/futur"><span class="big-icon">🔮</span><span><small>Combien j'aurai plus tard ?</small><b>La machine à futur</b></span></a>
 <section class="card">
   <h2>Ce mois-ci</h2>
@@ -291,6 +293,14 @@ pub fn home(h: Home) -> String {
   </div>
 </section>"#,
         notice = notice(h.msg),
+        bet = if h.bet_due {
+            format!(
+                r#"<a class="card lesson-card must-card" href="/investir"><span class="big-icon">📣</span><span><small>À faire cette semaine</small><b>Miser au moins {} sur un projet</b></span></a>"#,
+                euros(s.bet_min)
+            )
+        } else {
+            String::new()
+        },
         wallet = euros(h.pots.iter().sum()),
         to_sort = to_sort(h.pots[0]),
         total = total_line(h.pots.iter().sum(), goals.iter().map(|g| g.saved).sum(), h.invested, h.invest_result),
@@ -638,6 +648,17 @@ pub fn fr_date(d: &str) -> String {
 
 // ---------- Leçons ----------
 
+/// Programmes dont s'inspire le parcours des leçons (affichés en bas de la page Leçons).
+const SOURCES: &str = r#"<section class="card sources">
+  <h2>📚 D'où viennent ces leçons ?</h2>
+  <p class="muted small">Le parcours s'inspire de programmes d'éducation financière pour les 8-12 ans :</p>
+  <ul class="small">
+    <li><a href="https://www.banque-france.fr/fr/la-strategie-nationale-deducation-economique-budgetaire-et-financiere-educfi" target="_blank" rel="noopener">EDUCFI, la stratégie nationale d'éducation économique, budgétaire et financière (Banque de France)</a></li>
+    <li><a href="https://themoneycharity.org.uk/media/Financial-Education-Planning-Framework-for-Primary.pdf" target="_blank" rel="noopener">Financial Education Planning Framework 3-11 ans (Young Money, Royaume-Uni)</a></li>
+    <li><a href="https://www.financialeducatorscouncil.org/3rd-5th" target="_blank" rel="noopener">Repères 7-11 ans du Financial Educators Council (États-Unis)</a></li>
+  </ul>
+</section>"#;
+
 pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], per_day: i64) -> String {
     let intro = if per_day > 1 {
         format!("{per_day} nouvelles leçons chaque jour. Quelques minutes chacune !")
@@ -681,6 +702,7 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], per_day: i64) -> String
         }
     }
     html.push_str("</ul>");
+    html.push_str(SOURCES);
     layout("Leçons", "Leçons", &html)
 }
 
@@ -942,8 +964,11 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
   <h2>Investir</h2>
   <form method="post" action="/parent/investir" class="form">
     <label class="check"><input type="checkbox" name="on" value="1"{invest_on}> Onglet Investir ouvert (projets d'entreprises et fusées)</label>
+    <label for="bet_min">Mise obligatoire chaque semaine, en euros (0 : pas obligatoire)</label>
+    <input id="bet_min" name="bet_min" inputmode="decimal" value="{bet_min}">
     <button class="btn" type="submit">Enregistrer</button>
   </form>
+  <p class="muted small">Chaque semaine, elle doit miser au moins ce montant sur l'un des quatre projets, au choix. Un projet très prudent, sans perte possible, est toujours proposé. Si elle n'a rien misé le dimanche soir, ce montant est placé automatiquement sur ce projet très prudent (ou ce qui reste dans son pot Épargner, si c'est moins).</p>
   <p class="muted small">Tout est fictif et calculé par l'app, sans possibilité de rejouer un tirage. Les gains et les pertes comptent dans sa tirelire : si elle gagne, c'est à vous d'honorer la différence en vrai argent ; si elle perd, la somme disparaît de la tirelire. Elle ne peut jamais miser plus que ce qu'elle a.</p>
 </section>
 <section class="card">
@@ -995,6 +1020,7 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
         total = LESSONS.len(),
         moves = moves_list(moves, true),
         invest_on = if s.invest_on { " checked" } else { "" },
+        bet_min = if s.bet_min > 0 { euros(s.bet_min).trim_end_matches(" €").to_string() } else { "0".into() },
     );
     layout("Parent", "", &body)
 }

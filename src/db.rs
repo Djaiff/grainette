@@ -131,6 +131,8 @@ pub struct Settings {
     pub split: [i64; 3],
     /// Pot Partager ouvert (réglage parent, fermé par défaut).
     pub share_on: bool,
+    /// Mise obligatoire chaque semaine sur un projet, en centimes (0 : pas obligatoire).
+    pub bet_min: i64,
 }
 
 fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -187,6 +189,7 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
         invest_on: num("invest_on", 1)? != 0,
         split: [num("split_depenser", 50)?, num("split_epargner", 40)?, num("split_partager", 10)?],
         share_on: num("share_on", 0)? != 0,
+        bet_min: num("bet_min", 100)?.clamp(0, 10_000),
     };
     let s = if s.share_on { s } else { Settings { split: [s.split[0], s.split[1] + s.split[2], 0], ..s } };
     if get(conn, "allowance_paid_until")?.is_none() {
@@ -273,6 +276,21 @@ pub fn empty_share_pot(conn: &mut Connection, today: NaiveDate) -> Result<i64> {
 
 pub fn save_invest_on(conn: &Connection, on: bool) -> Result<()> {
     set(conn, "invest_on", if on { "1" } else { "0" })
+}
+
+pub fn save_bet_min(conn: &Connection, cents: i64) -> Result<()> {
+    set(conn, "bet_min", &cents.clamp(0, 10_000).to_string())
+}
+
+/// Mise obligatoire : place les mises manquantes des semaines terminées (une seule fois par
+/// semaine). La règle ne s'applique qu'à partir de la semaine où elle est vue pour la première fois.
+pub fn enforce_weekly_bet(conn: &mut Connection, s: &Settings, today: NaiveDate) -> Result<()> {
+    let current = crate::projects::week_of(today);
+    let from = get(conn, "bet_rule_week")?.and_then(|v| v.parse::<i64>().ok()).unwrap_or(current);
+    if s.invest_on && s.bet_min > 0 {
+        crate::projects::enforce(conn, s.seed, today, from, s.bet_min)?;
+    }
+    set(conn, "bet_rule_week", &current.to_string())
 }
 
 pub fn save_lessons_per_day(conn: &Connection, n: i64) -> Result<()> {
