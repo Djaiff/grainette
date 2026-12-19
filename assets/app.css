@@ -61,6 +61,16 @@ p { margin: .45rem 0; }
     linear-gradient(180deg, var(--sky1), var(--sky2));
   overflow: hidden;
 }
+/* Téléphone : soleil plus petit, entre le nom et les boutons. */
+@media (max-width: 899px) {
+  .top { background:
+    radial-gradient(circle at 11.5rem 40%, var(--sun) 0 .7rem, color-mix(in srgb, var(--sun) 35%, transparent) .75rem 1.1rem, transparent 1.2rem),
+    linear-gradient(180deg, var(--sky1), var(--sky2)); }
+}
+/* Très petit écran : pas la place pour le soleil. */
+@media (max-width: 389px) {
+  .top { background: linear-gradient(180deg, var(--sky1), var(--sky2)); }
+}
 .top::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2.6rem; pointer-events: none;
   background:
@@ -206,7 +216,11 @@ ul.moves .amt { font-weight: 800; font-variant-numeric: tabular-nums; white-spac
 ul.moves form { margin: 0; }
 ul.plain li { padding: .35rem 0; }
 
-.login { max-width: 22rem; margin: 3vh auto 0; text-align: center; }
+.login {
+  max-width: 24rem; margin: 6vh auto 0; text-align: center; padding: 1.4rem 1.4rem 1.2rem;
+  background: var(--card); border: 1px solid var(--line); border-radius: 28px; box-shadow: var(--shadow);
+}
+body:has(main.login) { min-height: 100vh; padding: 1rem; background: linear-gradient(180deg, var(--sky1), var(--sky2) 45%, var(--hill1) 45.1%, var(--bg) 75%); }
 .login h1 { margin: .2rem 0 .6rem; }
 .login-plant { display: flex; justify-content: center; }
 .login label { display: block; font-weight: 700; margin: 1rem 0 .4rem; }
@@ -345,7 +359,7 @@ fieldset.question legend { padding: 0; }
   }
   .tabbar a { flex-direction: row; gap: .7rem; padding: .7rem .9rem; font-size: 1rem; }
   .tabbar .ti { font-size: 1.35rem; }
-  main { max-width: 100rem; margin-top: .6rem; padding: 0 2rem 2rem 15rem; }
+  main[data-page] { max-width: 100rem; margin-top: .6rem; padding: 0 2rem 2rem 15rem; }
   h1 { font-size: 2.4rem; }
 
   /* Pages en grille : titres et messages sur toute la largeur. */
