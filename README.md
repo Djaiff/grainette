@@ -13,8 +13,9 @@ petites leçons chaque jour avec un quiz.
   Épargner, voit la jauge monter et le nombre de semaines restantes. Sa plante grandit et
   fleurit quand l'objectif est atteint. Le pot Épargner et les objectifs rapportent des
   **intérêts** chaque mois.
-- **Machine à futur** : « si je mets 2 € par semaine pendant un an, j'aurai… », avec la
-  part offerte par les intérêts (barres bleu / doré).
+- **Machine à futur** : part de son épargne actuelle (pot Épargner et objectifs) et montre,
+  mois après mois jusqu'à 3 ans, ce qu'elle aura en ajoutant X € par semaine (ou rien), avec
+  la part offerte par les intérêts (barres bleu / doré).
 - **Investir** (argent fictif, tiré côté serveur, impossible à rejouer) :
   - chaque lundi, trois entreprises inventées (prudente, équilibrée, audacieuse) présentent
     un projet avec gain estimé, perte possible et chances sur 10. Une mise par projet,

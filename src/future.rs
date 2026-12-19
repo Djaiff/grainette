@@ -1,6 +1,7 @@
-//! « Machine à futur » : si je mets X € de côté chaque semaine pendant N mois,
-//! combien j'aurai, et combien les intérêts m'auront offert ?
-//! Chaque mois : on ajoute semaine × 52 / 12, puis les intérêts du mois au taux du parent.
+//! « Machine à futur » : avec ce que j'ai déjà épargné, si je mets X € de côté chaque
+//! semaine pendant N mois, combien j'aurai, et combien les intérêts m'auront offert ?
+//! On part de l'épargne actuelle (pot Épargner + objectifs en cours). Chaque mois : on
+//! ajoute semaine × 52 / 12, puis les intérêts du mois au taux du parent.
 
 use crate::views::{euros, layout};
 
@@ -8,7 +9,7 @@ use crate::views::{euros, layout};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Month {
     pub month: u32,
-    /// Ce que l'enfant a mis elle-même.
+    /// Ce que l'enfant a mis elle-même (épargne de départ comprise).
     pub put: f64,
     /// Ce que les intérêts ont ajouté.
     pub interest: f64,
@@ -20,10 +21,11 @@ impl Month {
     }
 }
 
-pub fn simulate(weekly_cents: i64, months: u32, rate_permille: i64) -> Vec<Month> {
+pub fn simulate(start_cents: i64, weekly_cents: i64, months: u32, rate_permille: i64) -> Vec<Month> {
     let deposit = weekly_cents as f64 * 52.0 / 12.0;
     let rate = rate_permille as f64 / 1000.0;
-    let (mut put, mut balance) = (0.0, 0.0);
+    let start = start_cents.max(0) as f64;
+    let (mut put, mut balance) = (start, start);
     (1..=months)
         .map(|m| {
             put += deposit;
@@ -104,8 +106,20 @@ fn bars(sim: &[Month]) -> String {
     )
 }
 
-pub fn page(weekly: i64, months: u32, rate_permille: i64) -> String {
-    let sim = simulate(weekly, months, rate_permille);
+/// Phrase de résultat, selon qu'elle a déjà de l'épargne et qu'elle ajoute quelque chose.
+fn sentence(start: i64, weekly: i64, months: u32, last: &Month) -> String {
+    let (dur, total, int) = (duration(months), euros(cents(last.total())), euros(cents(last.interest)));
+    let now = if start > 0 { format!("Aujourd'hui, tu as <b>{}</b> d'épargne. ", euros(start)) } else { String::new() };
+    let plan = if weekly > 0 {
+        format!("Si tu mets <b>{}</b> de côté chaque semaine pendant <b>{dur}</b>", euros(weekly))
+    } else {
+        format!("Si tu n'y touches pas pendant <b>{dur}</b>")
+    };
+    format!(r#"<p class="future-sum">{now}{plan}, tu auras <b>{total}</b>, dont <b class="gold">{int}</b> offerts par les intérêts.</p>"#)
+}
+
+pub fn page(start: i64, weekly: i64, months: u32, rate_permille: i64) -> String {
+    let sim = simulate(start, weekly, months, rate_permille);
     let last = sim.last().copied().unwrap_or(Month { month: 0, put: 0.0, interest: 0.0 });
     let rate = format!("{:.1}", rate_permille as f64 / 10.0).replace('.', ",").replace(",0", "");
     let body = format!(
@@ -114,22 +128,21 @@ pub fn page(weekly: i64, months: u32, rate_permille: i64) -> String {
 <section class="card">
   <form method="get" action="/futur" class="form" data-autosubmit>
     <label for="semaine">Par semaine : <output for="semaine" data-out="euros">{weekly_s}</output></label>
-    <input id="semaine" name="semaine" type="range" min="50" max="1000" step="50" value="{weekly}">
+    <input id="semaine" name="semaine" type="range" min="0" max="1000" step="50" value="{weekly}">
     <label for="mois">Pendant : <output for="mois" data-out="mois">{dur}</output></label>
     <input id="mois" name="mois" type="range" min="1" max="36" step="1" value="{months}">
     <noscript><button class="btn" type="submit">Calculer</button></noscript>
   </form>
 </section>
 <section class="card">
-  <p class="future-sum">Si je mets <b>{weekly_s}</b> de côté chaque semaine pendant <b>{dur}</b>, j'aurai <b>{total}</b>, dont <b class="gold">{int}</b> offerts par les intérêts.</p>
+  {sentence}
   {bars}
-  <p class="legend"><span class="sw put"></span> Bleu : ce que tu as mis toi-même. <span class="sw int"></span> Doré : ce que les intérêts ont ajouté.</p>
+  <p class="legend"><span class="sw put"></span> Bleu : ton épargne et ce que tu ajoutes. <span class="sw int"></span> Doré : ce que les intérêts ont ajouté.</p>
   <p class="muted small">Intérêts de {rate} % par mois sur le pot Épargner, fixés par ton parent. Plus tu attends, plus les intérêts grossissent : ils gagnent eux aussi des intérêts !</p>
 </section>"#,
         weekly_s = euros(weekly),
         dur = duration(months),
-        total = euros(cents(last.total())),
-        int = euros(cents(last.interest)),
+        sentence = sentence(start, weekly, months, &last),
         bars = bars(&sim),
     );
     layout("Machine à futur", "Objectifs", &body)
@@ -142,7 +155,7 @@ mod tests {
     #[test]
     fn simulation_adds_monthly_savings_then_interest() {
         // 2 € par semaine = 8,67 € par mois ; 2 % par mois.
-        let s = simulate(200, 12, 20);
+        let s = simulate(0, 200, 12, 20);
         assert_eq!(s.len(), 12);
         let m1 = s[0];
         assert!((m1.put - 866.667).abs() < 0.01);
@@ -153,7 +166,19 @@ mod tests {
         let expected = 866.6667 * 1.02 * (1.02f64.powi(12) - 1.0) / 0.02;
         assert!((last.total() - expected).abs() < 0.1, "{} {expected}", last.total());
         assert_eq!(cents(last.total()), 11_856);
-        assert!(simulate(200, 12, 0).iter().all(|m| m.interest == 0.0));
+        assert!(simulate(0, 200, 12, 0).iter().all(|m| m.interest == 0.0));
+    }
+
+    #[test]
+    fn simulation_starts_from_current_savings() {
+        // 50 € déjà épargnés, rien ajouté, 2 % par mois pendant 12 mois : 50 × 1,02^12.
+        let s = simulate(5_000, 0, 12, 20);
+        assert_eq!(cents(s[11].put), 5_000);
+        assert_eq!(cents(s[11].total()), cents(5_000.0 * 1.02f64.powi(12)));
+        assert_eq!(cents(s[11].total()), 6_341);
+        // Avec un versement, l'épargne de départ s'ajoute à la simulation sans départ.
+        let both = simulate(5_000, 200, 12, 20)[11].total();
+        assert!((both - simulate(0, 200, 12, 20)[11].total() - s[11].total()).abs() < 0.01);
     }
 
     #[test]

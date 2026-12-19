@@ -293,11 +293,23 @@ async fn rockets_buy_and_sell() {
 async fn future_machine() {
     let r = router(state(false, "2027-01-04"));
     let (_, _, page) = send(&r, get("/futur", "")).await;
-    assert!(page.contains("j&#39;aurai") || page.contains("j'aurai"));
+    assert!(page.contains("tu auras"), "{page}");
     assert!(page.contains("<b>2 €</b>") && page.contains("<b>1 an</b>") && page.contains("118,56 €"));
     assert_eq!(page.matches("class=\"put\"").count(), 6);
     let (_, _, page) = send(&r, get("/futur?semaine=99999&mois=0", "")).await;
     assert!(page.contains("<b>10 €</b>") && page.contains("<b>1 mois</b>"));
+    assert!(!page.contains("Aujourd&#39;hui") && !page.contains("Aujourd'hui"));
+
+    // Avec 15 € dans Épargner et 5 € d'argent de poche (40 % à épargner = 2 €) :
+    // la simulation part de son épargne, et « rien ajouté » reste possible.
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=15")).await;
+    send(&r, post("/ranger", "", "depenser=0&epargner=15&partager=0")).await;
+    send(&r, post("/parent/reglages", "", "name=L%C3%A9a&allowance=5&day=6&interest=2")).await;
+    let (_, _, page) = send(&r, get("/futur", "")).await;
+    assert!(page.contains("<b>15 €</b> d") && page.contains("<b>2 €</b> de côté"), "{page}");
+    let (_, _, page) = send(&r, get("/futur?semaine=0&mois=12", "")).await;
+    assert!(page.contains("n&#39;y touches pas") || page.contains("n'y touches pas"), "{page}");
+    assert!(page.contains("19,02 €"), "15 € × 1,02^12");
 }
 
 #[tokio::test]
