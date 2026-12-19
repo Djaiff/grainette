@@ -13,7 +13,8 @@ petites leçons chaque jour avec un quiz.
 - **Objectifs** : choisit ce qu'elle veut (un vélo, un livre…), y met de l'argent du pot
   Épargner, voit la jauge monter et le nombre de semaines restantes. Sa plante grandit et
   fleurit quand l'objectif est atteint. Le pot Épargner et les objectifs rapportent des
-  **intérêts** chaque mois.
+  **intérêts** : par défaut le taux de dépôt de la BCE net de la flat tax (2,75 % − 31,4 %
+  = 1,89 % par an en décembre 2026), un douzième versé le 1er de chaque mois.
 - **Machine à futur** : part de son épargne actuelle (pot Épargner et objectifs) et montre,
   mois après mois jusqu'à 3 ans, ce qu'elle aura en ajoutant X € par semaine (ou rien), avec
   la part offerte par les intérêts (barres bleu / doré).
@@ -36,9 +37,12 @@ petites leçons chaque jour avec un quiz.
 
 - Verser un cadeau ou de l'argent de poche en plus (il arrive « à ranger »), ou corriger
   un pot (montant négatif possible).
-- Régler le prénom, l'argent de poche hebdomadaire (versé automatiquement le jour choisi),
-  le taux d'intérêt mensuel (versé le 1er du mois) et la répartition conseillée entre les
-  pots (50 / 40 / 10 par défaut).
+- Régler le prénom, l'argent de poche hebdomadaire (versé automatiquement le jour choisi)
+  et la répartition conseillée entre les pots.
+- Choisir le taux d'intérêt : celui de la BCE moins les impôts (31,4 % par défaut,
+  modifiable), relu chaque jour sur l'API publique de la BCE
+  (`data-api.ecb.europa.eu`, seule connexion sortante de l'app ; sans réseau, le dernier
+  taux connu reste utilisé), ou un taux fixe annuel.
 - Ouvrir ou fermer le pot Partager (fermé : son contenu passe dans Épargner) et l'onglet Investir. Les gains et les pertes comptent dans sa tirelire :
   si elle gagne, au parent d'honorer la différence en vrai argent.
 - Choisir combien de leçons se débloquent chaque jour (1 à 15, 3 par défaut), débloquer la leçon suivante sans attendre, annuler un mouvement saisi par erreur (refusé

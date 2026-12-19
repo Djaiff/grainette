@@ -213,8 +213,16 @@ async fn parent_can_correct_and_cancel() {
     assert_eq!(location(&h), "/parent?m=montant", "pas de cadeau négatif");
     send(&r, post("/parent/mouvements/2/annuler", "", "")).await;
     assert_eq!(db::wallet(&st.conn()).unwrap(), 1000);
-    let (_, h, _) = send(&r, post("/parent/reglages", "", "name=x&allowance=5&day=6&interest=50")).await;
-    assert_eq!(location(&h), "/parent?m=montant", "intérêts plafonnés à 10 %");
+    let (_, h, _) = send(&r, post("/parent/taux", "", "mode=fixe&fixed=50")).await;
+    assert_eq!(location(&h), "/parent?m=montant", "taux fixe plafonné à 20 % par an");
+    let (_, h, _) = send(&r, post("/parent/taux", "", "mode=fixe&fixed=1,5&tax=31,4")).await;
+    assert_eq!(location(&h), "/parent?m=reglages");
+    assert_eq!(db::settings(&st.conn(), day("2027-01-04")).unwrap().net_ppm(), 15_000);
+    let (_, _, page) = send(&r, get("/parent", "")).await;
+    assert!(page.contains("<b>1,5 % par an</b>") && page.contains("value=\"fixe\" checked"), "{page}");
+    send(&r, post("/parent/taux", "", "mode=bce&tax=31,4&fixed=1,5")).await;
+    let (_, _, page) = send(&r, get("/parent", "")).await;
+    assert!(page.contains("<b>1,89 % par an</b>") && page.contains("2,75 % au 23/12/2026"), "{page}");
     send(&r, post("/parent/partager", "", "on=1")).await;
     let (_, h, _) = send(&r, post("/parent/repartition", "", "depenser=50&epargner=40&partager=20")).await;
     assert_eq!(location(&h), "/parent?m=cent");
@@ -296,7 +304,7 @@ async fn future_machine() {
     let r = router(state(false, "2027-01-04"));
     let (_, _, page) = send(&r, get("/futur", "")).await;
     assert!(page.contains("tu auras"), "{page}");
-    assert!(page.contains("<b>2 €</b>") && page.contains("<b>1 an</b>") && page.contains("118,56 €"));
+    assert!(page.contains("<b>2 €</b>") && page.contains("<b>1 an</b>") && page.contains("105,07 €"));
     assert_eq!(page.matches("class=\"put\"").count(), 6);
     let (_, _, page) = send(&r, get("/futur?semaine=99999&mois=0", "")).await;
     assert!(page.contains("<b>10 €</b>") && page.contains("<b>1 mois</b>"));
@@ -311,7 +319,7 @@ async fn future_machine() {
     assert!(page.contains("<b>15 €</b> d") && page.contains("<b>2,50 €</b> de côté"), "{page}");
     let (_, _, page) = send(&r, get("/futur?semaine=0&mois=12", "")).await;
     assert!(page.contains("n&#39;y touches pas") || page.contains("n'y touches pas"), "{page}");
-    assert!(page.contains("19,02 €"), "15 € × 1,02^12");
+    assert!(page.contains("15,29 €") && page.contains("1,89 % par an"), "15 € × (1 + 1,8865 % / 12)^12 : {page}");
 }
 
 #[tokio::test]
