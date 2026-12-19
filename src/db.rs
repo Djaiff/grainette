@@ -561,7 +561,6 @@ pub fn mark_lesson(conn: &Connection, lesson: i64, correct: bool) -> Result<()> 
     Ok(())
 }
 
-/// Nombre de leçons débloquées : une par semaine depuis le départ, plus celles offertes par le parent.
 /// Leçons débloquées : `lessons_per_day` dès le premier jour, autant chaque jour suivant
 /// (celles qu'elle n'a pas faites s'accumulent), plus celles débloquées par le parent.
 pub fn lessons_unlocked(s: &Settings, today: NaiveDate) -> i64 {

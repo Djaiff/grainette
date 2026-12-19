@@ -124,6 +124,7 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("mise") => "C'est misé. Résultat à la date indiquée : patience !",
         Some("range") => "Ton argent est rangé dans tes pots. 👍",
         Some("tag") => "Dis-nous si c'était un besoin ou une envie.",
+        Some("parjour") => "Choisis un nombre de leçons par jour entre 1 et 15.",
         Some("cent") => "La répartition doit faire 100 % en tout.",
         Some("impossible") => "Impossible d'annuler : un pot ou un objectif passerait sous zéro.",
         Some("investi") => "C'est investi ! Ça peut monter ou descendre : patience.",
@@ -132,7 +133,7 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("deja") => "Tu as déjà misé sur ce projet cette semaine.",
         _ => return String::new(),
     };
-    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "pasautant" | "tag" | "cent" | "impossible"));
+    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "parjour" | "pasautant" | "tag" | "cent" | "impossible"));
     format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
 }
 

@@ -501,13 +501,16 @@ async fn parent_split(State(st): State<Shared>, Form(f): Form<SplitForm>) -> Pag
 
 #[derive(Deserialize)]
 struct PerDayForm {
-    per_day: i64,
+    per_day: String,
 }
 
 async fn parent_lessons_per_day(State(st): State<Shared>, Form(f): Form<PerDayForm>) -> Page {
+    let Some(n) = f.per_day.trim().parse::<i64>().ok().filter(|n| (1..=15).contains(n)) else {
+        return to("/parent", "parjour");
+    };
     let conn = st.conn();
     db::settings(&conn, st.today())?;
-    db::save_lessons_per_day(&conn, f.per_day)?;
+    db::save_lessons_per_day(&conn, n)?;
     to("/parent", "reglages")
 }
 

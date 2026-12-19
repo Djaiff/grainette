@@ -338,3 +338,20 @@ async fn an_expired_parent_session_says_nothing_was_saved() {
     let (_, _, page) = send(&r, get("/parent", &parent)).await;
     assert!(page.contains("Prochain versement automatique : samedi 19/12/2026 (1 €)"), "{page}");
 }
+
+#[tokio::test]
+async fn lessons_per_day_needs_the_parent_and_a_valid_number() {
+    let st = state(true, "2026-12-18");
+    let r = router(st.clone());
+    let child = login(&r, CHILD).await;
+    let (_, h, _) = send(&r, post("/parent/lecons-par-jour", &child, "per_day=15")).await;
+    assert_eq!(location(&h), "/parent/login?expire=1", "pas sans le code parent");
+    let parent = login(&r, PARENT).await;
+    for bad in ["0", "16", "abc", "3%3Bdrop"] {
+        let (_, h, _) = send(&r, post("/parent/lecons-par-jour", &parent, &format!("per_day={bad}"))).await;
+        assert_eq!(location(&h), "/parent?m=parjour", "{bad}");
+    }
+    assert_eq!(db::settings(&st.conn(), day("2026-12-18")).unwrap().lessons_per_day, 3);
+    send(&r, post("/parent/lecons-par-jour", &parent, "per_day=5")).await;
+    assert_eq!(db::settings(&st.conn(), day("2026-12-18")).unwrap().lessons_per_day, 5);
+}
