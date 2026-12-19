@@ -92,7 +92,7 @@ fn refresh(conn: &mut Connection, today: NaiveDate) -> rusqlite::Result<db::Sett
     Ok(s)
 }
 
-/// Leçon de la semaine : la première débloquée et pas encore réussie.
+/// Leçon du jour : la première débloquée et pas encore réussie.
 fn lesson_of_week(conn: &Connection, s: &db::Settings, today: NaiveDate) -> rusqlite::Result<Option<&'static lessons::Lesson>> {
     let unlocked = db::lessons_unlocked(s, today);
     let done = db::lessons_done(conn)?;
@@ -266,8 +266,7 @@ async fn lessons_page(State(st): State<Shared>) -> Page {
     let today = st.today();
     let conn = st.conn();
     let s = db::settings(&conn, today)?;
-    let since = (today - s.start).num_days().max(0);
-    html(views::lessons_page(db::lessons_unlocked(&s, today), &db::lessons_done(&conn)?, 7 - since % 7))
+    html(views::lessons_page(db::lessons_unlocked(&s, today), &db::lessons_done(&conn)?, s.lessons_per_day))
 }
 
 /// Leçon par son identifiant, si elle est déjà débloquée (position dans l'ordre < nombre débloqué).
@@ -500,6 +499,18 @@ async fn parent_split(State(st): State<Shared>, Form(f): Form<SplitForm>) -> Pag
     to("/parent", "reglages")
 }
 
+#[derive(Deserialize)]
+struct PerDayForm {
+    per_day: i64,
+}
+
+async fn parent_lessons_per_day(State(st): State<Shared>, Form(f): Form<PerDayForm>) -> Page {
+    let conn = st.conn();
+    db::settings(&conn, st.today())?;
+    db::save_lessons_per_day(&conn, f.per_day)?;
+    to("/parent", "reglages")
+}
+
 async fn parent_unlock(State(st): State<Shared>) -> Page {
     db::unlock_next_lesson(&st.conn())?;
     to("/parent", "lecon")
@@ -553,6 +564,7 @@ fn app(state: Shared) -> Router {
         .route("/parent/verser", post(parent_deposit))
         .route("/parent/reglages", post(parent_settings))
         .route("/parent/lecon", post(parent_unlock))
+        .route("/parent/lecons-par-jour", post(parent_lessons_per_day))
         .route("/parent/mouvements/{id}/annuler", post(parent_cancel_move))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/static/app.css", get(static_css))

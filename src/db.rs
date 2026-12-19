@@ -99,6 +99,8 @@ pub struct Settings {
     pub interest_paid_month: String,
     /// Leçons débloquées en plus par le parent.
     pub extra_lessons: i64,
+    /// Nouvelles leçons débloquées chaque jour (réglage parent, 1 à 15).
+    pub lessons_per_day: i64,
     /// Graine de l'installation : fixe les projets et les prix des fusées.
     pub seed: u64,
     /// Onglet Investir activé par le parent.
@@ -145,6 +147,7 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
         allowance_paid_until: date("allowance_paid_until")?.unwrap_or(today),
         interest_paid_month: get(conn, "interest_paid_month")?.unwrap_or_else(|| month(today)),
         extra_lessons: num("extra_lessons", 0)?,
+        lessons_per_day: num("lessons_per_day", 3)?.clamp(1, 15),
         seed: match get(conn, "seed")?.and_then(|v| v.parse().ok()) {
             Some(v) => v,
             None => {
@@ -181,6 +184,10 @@ pub fn save_split(conn: &Connection, split: [i64; 3]) -> Result<()> {
 
 pub fn save_invest_on(conn: &Connection, on: bool) -> Result<()> {
     set(conn, "invest_on", if on { "1" } else { "0" })
+}
+
+pub fn save_lessons_per_day(conn: &Connection, n: i64) -> Result<()> {
+    set(conn, "lessons_per_day", &n.clamp(1, 15).to_string())
 }
 
 pub fn unlock_next_lesson(conn: &Connection) -> Result<()> {
@@ -555,8 +562,10 @@ pub fn mark_lesson(conn: &Connection, lesson: i64, correct: bool) -> Result<()> 
 }
 
 /// Nombre de leçons débloquées : une par semaine depuis le départ, plus celles offertes par le parent.
+/// Leçons débloquées : `lessons_per_day` dès le premier jour, autant chaque jour suivant
+/// (celles qu'elle n'a pas faites s'accumulent), plus celles débloquées par le parent.
 pub fn lessons_unlocked(s: &Settings, today: NaiveDate) -> i64 {
-    (today - s.start).num_days().max(0) / 7 + 1 + s.extra_lessons
+    ((today - s.start).num_days().max(0) + 1) * s.lessons_per_day + s.extra_lessons
 }
 
 #[cfg(test)]
@@ -674,13 +683,20 @@ mod tests {
     }
 
     #[test]
-    fn lessons_unlock_weekly() {
+    fn lessons_unlock_daily() {
         let c = open(":memory:").unwrap();
         let s = settings(&c, d("2027-01-04")).unwrap();
-        assert_eq!(lessons_unlocked(&s, d("2027-01-04")), 1);
-        assert_eq!(lessons_unlocked(&s, d("2027-01-11")), 2);
+        assert_eq!(s.lessons_per_day, 3, "3 par jour par défaut");
+        assert_eq!(lessons_unlocked(&s, d("2027-01-04")), 3);
+        assert_eq!(lessons_unlocked(&s, d("2027-01-05")), 6);
         unlock_next_lesson(&c).unwrap();
         let s = settings(&c, d("2027-01-04")).unwrap();
+        assert_eq!(lessons_unlocked(&s, d("2027-01-04")), 4);
+        save_lessons_per_day(&c, 1).unwrap();
+        let s = settings(&c, d("2027-01-04")).unwrap();
         assert_eq!(lessons_unlocked(&s, d("2027-01-04")), 2);
+        assert_eq!(lessons_unlocked(&s, d("2027-01-11")), 9);
+        save_lessons_per_day(&c, 99).unwrap();
+        assert_eq!(settings(&c, d("2027-01-04")).unwrap().lessons_per_day, 15);
     }
 }

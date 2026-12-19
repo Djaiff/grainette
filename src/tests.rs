@@ -164,7 +164,12 @@ async fn a_child_saves_spends_and_reaches_a_goal() {
 async fn lessons_unlock_and_quiz() {
     let r = router(state(false, "2027-01-04"));
     let (_, _, list) = send(&r, get("/lecons", "")).await;
-    assert!(list.contains("nouvelle") && list.contains("dans 7 jours"));
+    assert!(list.contains("3 nouvelles leçons chaque jour") && list.contains("demain"));
+    assert_eq!(send(&r, get("/lecons/3", "")).await.0, StatusCode::OK, "3 leçons dès le premier jour");
+    // Le parent passe à une leçon par jour pour la suite du test.
+    send(&r, post("/parent/lecons-par-jour", "", "per_day=1")).await;
+    let (_, _, list) = send(&r, get("/lecons", "")).await;
+    assert!(list.contains("nouvelle") && list.contains("Une nouvelle leçon chaque jour"));
     // Leçon 2 verrouillée.
     let (st, h, _) = send(&r, get("/lecons/2", "")).await;
     assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/lecons"));

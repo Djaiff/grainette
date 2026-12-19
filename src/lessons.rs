@@ -1,7 +1,7 @@
-//! Les leçons : courtes, pour une enfant de 10 ans, une par semaine.
+//! Les leçons : courtes, pour une enfant de 10 ans, plusieurs par jour (réglage parent).
 //! Chaque leçon : quelques paragraphes, une chose à essayer, une ou plusieurs questions
 //! avec leur réponse expliquée. `id` est stable (il sert à retenir les leçons réussies) ;
-//! l'ordre du tableau est l'ordre de déblocage, une leçon par semaine.
+//! l'ordre du tableau est l'ordre de déblocage.
 
 pub struct Question {
     pub question: &'static str,

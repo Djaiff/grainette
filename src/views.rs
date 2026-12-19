@@ -240,7 +240,7 @@ pub fn home(h: Home) -> String {
         .collect();
     let lesson = match h.lesson {
         Some(l) => format!(
-            r#"<a class="card lesson-card" href="/lecons/{n}"><span class="big-icon">{icon}</span><span><small>Leçon de la semaine</small><b>{title}</b></span></a>"#,
+            r#"<a class="card lesson-card" href="/lecons/{n}"><span class="big-icon">{icon}</span><span><small>Leçon du jour</small><b>{title}</b></span></a>"#,
             n = l.id,
             icon = l.icon,
             title = esc(l.title),
@@ -527,8 +527,13 @@ pub fn fr_date(d: &str) -> String {
 
 // ---------- Leçons ----------
 
-pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], days_to_next: i64) -> String {
-    let mut html = String::from("<h1>Leçons</h1><p class=\"muted\">Une nouvelle leçon chaque semaine. Quelques minutes suffisent !</p><ul class=\"lessons\">");
+pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], per_day: i64) -> String {
+    let intro = if per_day > 1 {
+        format!("{per_day} nouvelles leçons chaque jour. Quelques minutes chacune !")
+    } else {
+        "Une nouvelle leçon chaque jour. Quelques minutes suffisent !".to_string()
+    };
+    let mut html = format!("<h1>Leçons</h1><p class=\"muted\">{intro}</p><ul class=\"lessons\">");
     for (i, l) in LESSONS.iter().enumerate() {
         let n = i as i64 + 1;
         let id = l.id;
@@ -545,8 +550,8 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], days_to_next: i64) -> S
                 title = esc(l.title),
             ));
         } else {
-            let wait = if n == unlocked + 1 {
-                format!("dans {days_to_next} jour{}", if days_to_next > 1 { "s" } else { "" })
+            let wait = if n <= unlocked + per_day {
+                "demain".to_string()
             } else {
                 "bientôt".into()
             };
@@ -776,7 +781,12 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
 </section>
 <section class="card">
   <h2>Leçons</h2>
-  <p class="muted">{unlocked} leçon(s) sur {total} débloquée(s), une de plus chaque semaine.</p>
+  <p class="muted">{unlocked} leçon(s) sur {total} débloquée(s). Les leçons pas encore faites s'accumulent d'un jour à l'autre.</p>
+  <form method="post" action="/parent/lecons-par-jour" class="form">
+    <label for="per_day">Nouvelles leçons par jour (1 à 15)</label>
+    <input id="per_day" name="per_day" type="number" min="1" max="15" value="{per_day}">
+    <button class="btn" type="submit">Enregistrer</button>
+  </form>
   <form method="post" action="/parent/lecon"><button class="btn" type="submit">Débloquer la leçon suivante</button></form>
 </section>
 <section class="card">
@@ -794,6 +804,7 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
         allowance = euros(s.allowance).trim_end_matches(" €"),
         interest = format!("{:.1}", s.interest_permille as f64 / 10.0).replace('.', ","),
         unlocked = unlocked.min(LESSONS.len() as i64),
+        per_day = s.lessons_per_day,
         total = LESSONS.len(),
         moves = moves_list(moves, true),
         invest_on = if s.invest_on { " checked" } else { "" },
