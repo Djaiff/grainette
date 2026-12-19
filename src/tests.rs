@@ -488,3 +488,22 @@ async fn pages_link_assets_by_content_hash() {
     assert_eq!(v.len(), 16);
     assert!(page.contains(&format!("/static/app.css?v={v}")) && page.contains(&format!("/static/app.js?v={v}")));
 }
+
+#[tokio::test]
+async fn logout_closes_the_app_and_parent_sessions() {
+    let r = router(state(true, "2027-01-04"));
+    let both = login(&r, PARENT).await;
+    let (_, _, home) = send(&r, get("/", &both)).await;
+    assert!(home.contains("action=\"/deconnexion\"") && home.contains("Se déconnecter"));
+    let (st, h, _) = send(&r, post("/deconnexion", &both, "")).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/login"));
+    let cleared: Vec<_> = h.get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap().to_string()).collect();
+    assert_eq!(cleared.len(), 2);
+    assert!(cleared.iter().all(|c| c.contains("Max-Age=0")), "{cleared:?}");
+    // Les anciens jetons ne marchent plus, même renvoyés tels quels.
+    let (st, h, _) = send(&r, get("/", &both)).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/login"));
+    let (st, h, _) = send(&r, get("/parent", &both)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(location(&h).contains("login"));
+}

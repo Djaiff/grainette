@@ -286,6 +286,22 @@ pub async fn parent_login(
         .into_response()
 }
 
+/// Se déconnecter : ferme la session de l'app et celle du parent, retour à l'écran du code.
+pub async fn logout(State(state): State<Shared>, headers: HeaderMap) -> Response {
+    if let Some(t) = cookie_value(&headers, COOKIE) {
+        lock(&state.auth.sessions).remove(t);
+    }
+    if let Some(t) = cookie_value(&headers, PARENT_COOKIE) {
+        lock(&state.auth.parent_sessions).remove(t);
+    }
+    let to = if state.auth.enabled() { "/login" } else { "/" };
+    let mut h = HeaderMap::new();
+    h.append(header::SET_COOKIE, cookie(COOKIE, "", Duration::ZERO).parse().unwrap());
+    h.append(header::SET_COOKIE, cookie(PARENT_COOKIE, "", Duration::ZERO).parse().unwrap());
+    h.insert(header::LOCATION, to.parse().unwrap());
+    (StatusCode::SEE_OTHER, h).into_response()
+}
+
 /// Quitte le mode parent (la session de l'app reste ouverte).
 pub async fn parent_logout(State(state): State<Shared>, headers: HeaderMap) -> Response {
     if let Some(t) = cookie_value(&headers, PARENT_COOKIE) {
