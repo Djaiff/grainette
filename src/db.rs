@@ -640,6 +640,15 @@ pub fn add_goal(conn: &Connection, name: &str, icon: &str, target: i64) -> Resul
     Ok(conn.last_insert_rowid())
 }
 
+/// Change le nom, l'image ou le prix d'un objectif en cours (l'argent déjà mis reste).
+pub fn update_goal(conn: &Connection, id: i64, name: &str, icon: &str, target: i64) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE goals SET name = ?2, icon = ?3, target = ?4 WHERE id = ?1 AND done_at IS NULL AND ?4 > 0",
+        params![id, name, icon, target],
+    )?;
+    Ok(n == 1)
+}
+
 /// Objectif atteint et acheté : l'argent épargné sort de l'objectif.
 pub fn complete_goal(conn: &Connection, id: i64, today: NaiveDate) -> Result<()> {
     if let Some(g) = goal(conn, id)? {

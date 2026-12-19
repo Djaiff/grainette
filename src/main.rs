@@ -270,6 +270,12 @@ async fn new_goal(State(st): State<Shared>, Form(f): Form<NewGoal>) -> Page {
 struct OptAmount {
     #[serde(default)]
     amount: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    icon: String,
+    #[serde(default)]
+    target: String,
 }
 
 async fn goal_action(State(st): State<Shared>, Path((id, action)): Path<(i64, String)>, Form(f): Form<OptAmount>) -> Page {
@@ -295,6 +301,16 @@ async fn goal_action(State(st): State<Shared>, Path((id, action)): Path<(i64, St
         "abandon" => {
             db::drop_goal(&conn, id, today)?;
             to("/objectifs", "abandon")
+        }
+        "modifier" => {
+            let name = clean(&f.name, 40);
+            if name.is_empty() {
+                return to("/objectifs", "nom");
+            }
+            let Some(target) = views::parse_euros(&f.target) else { return to("/objectifs", "montant") };
+            let icon = if views::ICONS.contains(&f.icon.as_str()) { f.icon.as_str() } else { g.icon.as_str() };
+            db::update_goal(&conn, id, &name, icon, target)?;
+            to("/objectifs", "modifie")
         }
         _ => Ok(StatusCode::BAD_REQUEST.into_response()),
     }

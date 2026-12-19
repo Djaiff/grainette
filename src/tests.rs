@@ -437,3 +437,39 @@ async fn child_sets_up_a_savings_plan() {
     assert_eq!(location(&h), "/objectifs?m=planstop");
     assert!(db::plans(&st.conn()).unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn child_edits_and_deletes_a_goal() {
+    let st = state(false, "2027-01-04");
+    let r = router(st.clone());
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=10")).await;
+    send(&r, post("/ranger", "", "all=epargner")).await;
+    send(&r, post("/objectifs", "", "name=V%C3%A9lo&icon=%F0%9F%9A%B2&target=50")).await;
+    send(&r, post("/objectifs/1/epargne", "", "amount=6")).await;
+    let (_, _, page) = send(&r, get("/objectifs", "")).await;
+    assert!(page.contains("Modifier l&#39;objectif") || page.contains("Modifier l'objectif"));
+    assert!(page.contains("value=\"Vélo\"") && page.contains("<option value=\"🚲\" selected>"), "{page}");
+
+    // Nouveau nom, nouvelle image, prix plus bas : l'argent déjà mis reste.
+    let (_, h, _) = send(&r, post("/objectifs/1/modifier", "", "name=Rollers&icon=%F0%9F%91%9F&target=5")).await;
+    assert_eq!(location(&h), "/objectifs?m=modifie");
+    let g = db::goal(&st.conn(), 1).unwrap().unwrap();
+    assert_eq!((g.name.as_str(), g.icon.as_str(), g.target, g.saved), ("Rollers", "👟", 500, 600));
+    let (_, _, page) = send(&r, get("/objectifs", "")).await;
+    assert!(page.contains("Je l&#39;ai acheté") || page.contains("Je l'ai acheté"), "objectif atteint avec le nouveau prix");
+
+    // Champs invalides refusés, image inconnue ignorée.
+    let (_, h, _) = send(&r, post("/objectifs/1/modifier", "", "name=&target=5")).await;
+    assert_eq!(location(&h), "/objectifs?m=nom");
+    let (_, h, _) = send(&r, post("/objectifs/1/modifier", "", "name=Rollers&target=0")).await;
+    assert_eq!(location(&h), "/objectifs?m=montant");
+    send(&r, post("/objectifs/1/modifier", "", "name=Rollers&icon=x&target=40")).await;
+    assert_eq!(db::goal(&st.conn(), 1).unwrap().unwrap().icon, "👟");
+
+    // Supprimer : l'argent revient dans le pot Épargner.
+    let (_, h, _) = send(&r, post("/objectifs/1/abandon", "", "")).await;
+    assert_eq!(location(&h), "/objectifs?m=abandon");
+    assert_eq!(db::pot(&st.conn(), db::Pot::Epargner).unwrap(), 1000);
+    let (st2, _, _) = send(&r, post("/objectifs/1/modifier", "", "name=X&target=5")).await;
+    assert_eq!(st2, StatusCode::NOT_FOUND, "un objectif supprimé ne se modifie plus");
+}
