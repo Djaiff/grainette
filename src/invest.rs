@@ -12,7 +12,8 @@ pub const WARNING: &str =
 
 /// 850 -> « 8,5 »
 pub fn tenths(per_mille: i64) -> String {
-    let t = (per_mille + 50) / 100;
+    // 850 ‰ -> 8,5 sur 10 : un dixième de « sur 10 » vaut 10 ‰.
+    let t = (per_mille + 5) / 10;
     if t % 10 == 0 { format!("{}", t / 10) } else { format!("{},{}", t / 10, t % 10) }
 }
 
@@ -354,4 +355,14 @@ pub fn rockets_section(views: &[crate::rockets::View], savings: i64) -> String {
   {cards}
 </section>"#
     )
+}
+
+#[cfg(test)]
+mod chance_tests {
+    #[test]
+    fn chances_read_out_of_ten() {
+        assert_eq!(super::tenths(900), "9");
+        assert_eq!(super::tenths(850), "8,5");
+        assert_eq!(super::tenths(424), "4,2");
+    }
 }
