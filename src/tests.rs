@@ -508,3 +508,67 @@ async fn logout_closes_the_app_and_parent_sessions() {
     assert_eq!(st, StatusCode::SEE_OTHER);
     assert!(location(&h).contains("login"));
 }
+
+#[tokio::test]
+async fn lesson_quiz_tries_are_limited_per_day() {
+    let st = state(false, "2027-01-04");
+    let r = router(st.clone());
+    let wrong = "q0=0&q1=0&q2=0&q3=1&q4=0";
+    let right = "q0=0&q1=0&q2=0&q3=1&q4=1";
+    let (_, _, page) = send(&r, get("/lecons/1", "")).await;
+    assert!(page.contains("Il te reste <b>3 essais</b> aujourd'hui"), "{page}");
+    let (_, _, bad) = send(&r, post("/lecons/1", "", wrong)).await;
+    assert!(bad.contains("Pas tout à fait") && bad.contains("Il te reste <b>2 essais</b>"));
+    send(&r, post("/lecons/1", "", wrong)).await;
+    let (_, _, last) = send(&r, post("/lecons/1", "", wrong)).await;
+    assert!(last.contains("C'était ton dernier essai pour aujourd'hui") && !last.contains("Réessayer"));
+    // Limite atteinte : plus de quiz, et même une bonne réponse n'est pas comptée.
+    let (_, _, page) = send(&r, get("/lecons/1", "")).await;
+    assert!(page.contains("Reviens demain") && !page.contains("<form method=\"post\" action=\"/lecons/1\""));
+    let (_, _, late) = send(&r, post("/lecons/1", "", right)).await;
+    assert!(late.contains("Reviens demain") && !late.contains("Bravo"));
+    assert!(db::lessons_done(&st.conn()).unwrap().iter().all(|(_, ok)| !ok));
+    // Une autre leçon a ses propres essais.
+    let (_, _, other) = send(&r, get("/lecons/2", "")).await;
+    assert!(other.contains("Il te reste <b>3 essais</b>"));
+    // Leçon réussie : on peut la refaire sans limite.
+    let (_, _, good) = send(&r, post("/lecons/2", "", "q0=1&q1=2&q2=1&q3=2&q4=2")).await;
+    assert!(good.contains("Bravo"), "{good}");
+    for _ in 0..5 {
+        let (_, _, again) = send(&r, post("/lecons/2", "", "q0=0&q1=0&q2=0&q3=0&q4=0")).await;
+        assert!(again.contains("Pas tout à fait") && !again.contains("essai"));
+    }
+    let (_, _, page) = send(&r, get("/lecons/2", "")).await;
+    assert!(page.contains("<form method=\"post\" action=\"/lecons/2\"") && !page.contains("Il te reste"));
+}
+
+#[tokio::test]
+async fn parent_sets_tries_and_resets_lessons() {
+    let st = state(true, "2027-01-04");
+    let r = router(st.clone());
+    let child = login(&r, CHILD).await;
+    let (_, h, _) = send(&r, post("/parent/essais-par-jour", &child, "tries=10")).await;
+    assert_eq!(location(&h), "/parent/login?expire=1", "pas sans le code parent");
+    let (_, h, _) = send(&r, post("/parent/lecons/reinitialiser", &child, "sure=1")).await;
+    assert_eq!(location(&h), "/parent/login?expire=1", "pas sans le code parent");
+    let parent = login(&r, PARENT).await;
+    for bad in ["0", "11", "abc"] {
+        let (_, h, _) = send(&r, post("/parent/essais-par-jour", &parent, &format!("tries={bad}"))).await;
+        assert_eq!(location(&h), "/parent?m=essais", "{bad}");
+    }
+    send(&r, post("/parent/essais-par-jour", &parent, "tries=1")).await;
+    send(&r, post("/lecons/1", &child, "q0=0&q1=0&q2=0&q3=1&q4=0")).await;
+    let (_, _, page) = send(&r, get("/lecons/1", &child)).await;
+    assert!(page.contains("Reviens demain"), "1 essai par jour");
+    send(&r, post("/lecons/2", &child, "q0=1&q1=2&q2=1&q3=2&q4=2")).await;
+    assert_eq!(db::lessons_done(&st.conn()).unwrap().len(), 2);
+    // Sans la case cochée, rien ne bouge.
+    let (_, h, _) = send(&r, post("/parent/lecons/reinitialiser", &parent, "")).await;
+    assert_eq!(location(&h), "/parent?m=reinitconfirm");
+    assert_eq!(db::lessons_done(&st.conn()).unwrap().len(), 2);
+    let (_, h, _) = send(&r, post("/parent/lecons/reinitialiser", &parent, "sure=1")).await;
+    assert_eq!(location(&h), "/parent?m=reinit");
+    assert!(db::lessons_done(&st.conn()).unwrap().is_empty());
+    let (_, _, page) = send(&r, get("/lecons/1", &child)).await;
+    assert!(page.contains("Il te reste <b>1 essai</b>"), "les essais du jour repartent aussi");
+}

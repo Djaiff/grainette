@@ -332,10 +332,20 @@ fn unlocked_lesson(st: &Shared, id: i64) -> Result<Option<&'static lessons::Less
 }
 
 async fn lesson_page(State(st): State<Shared>, Path(id): Path<i64>) -> Page {
-    match unlocked_lesson(&st, id)? {
-        Some(l) => html(views::lesson_page(l, None)),
-        None => Ok(Redirect::to("/lecons").into_response()),
+    let Some(l) = unlocked_lesson(&st, id)? else { return Ok(Redirect::to("/lecons").into_response()) };
+    let left = tries_left(&st, l.id)?;
+    html(views::lesson_page(l, None, left))
+}
+
+/// Essais qui restent aujourd'hui pour le quiz ; `None` : pas de limite (leçon déjà réussie).
+fn tries_left(st: &Shared, lesson: i64) -> Result<Option<i64>, AppError> {
+    let today = st.today();
+    let conn = st.conn();
+    if db::lesson_passed(&conn, lesson)? {
+        return Ok(None);
     }
+    let s = db::settings(&conn, today)?;
+    Ok(Some((s.tries_per_day - db::lesson_tries(&conn, lesson, today)?).max(0)))
 }
 
 /// Réponses du quiz : q0, q1, … (une par question).
@@ -348,9 +358,26 @@ async fn lesson_answer(State(st): State<Shared>, Path(id): Path<i64>, Form(f): F
             None => return Ok(StatusCode::BAD_REQUEST.into_response()),
         }
     }
+    let today = st.today();
+    let conn = st.conn();
+    // Leçon pas encore réussie : un nombre d'essais limité par jour (vérifié et compté
+    // sous le même verrou de la base, donc pas d'essai en plus en envoyant deux fois).
+    let left = if db::lesson_passed(&conn, l.id)? {
+        None
+    } else {
+        let s = db::settings(&conn, today)?;
+        let left = s.tries_per_day - db::lesson_tries(&conn, l.id, today)?;
+        if left <= 0 {
+            drop(conn);
+            return html(views::lesson_page(l, None, Some(0)));
+        }
+        db::add_lesson_try(&conn, l.id, today)?;
+        Some(left - 1)
+    };
     let all_right = l.quiz.iter().zip(&answers).all(|(q, a)| q.answer == *a);
-    db::mark_lesson(&st.conn(), l.id, all_right)?;
-    html(views::lesson_page(l, Some(&answers)))
+    db::mark_lesson(&conn, l.id, all_right)?;
+    drop(conn);
+    html(views::lesson_page(l, Some(&answers), if all_right { None } else { left }))
 }
 
 async fn invest_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
@@ -621,6 +648,38 @@ async fn parent_split(State(st): State<Shared>, Form(f): Form<SplitForm>) -> Pag
 }
 
 #[derive(Deserialize)]
+struct ResetForm {
+    #[serde(default)]
+    sure: String,
+}
+
+/// Remise à zéro des leçons (espace parent), seulement si la case de confirmation est cochée.
+async fn parent_reset_lessons(State(st): State<Shared>, Form(f): Form<ResetForm>) -> Page {
+    if f.sure != "1" {
+        return to("/parent", "reinitconfirm");
+    }
+    let mut conn = st.conn();
+    db::settings(&conn, st.today())?;
+    db::reset_lessons(&mut conn, st.today())?;
+    to("/parent", "reinit")
+}
+
+#[derive(Deserialize)]
+struct TriesForm {
+    tries: String,
+}
+
+async fn parent_tries_per_day(State(st): State<Shared>, Form(f): Form<TriesForm>) -> Page {
+    let Some(n) = f.tries.trim().parse::<i64>().ok().filter(|n| (1..=10).contains(n)) else {
+        return to("/parent", "essais");
+    };
+    let conn = st.conn();
+    db::settings(&conn, st.today())?;
+    db::save_tries_per_day(&conn, n)?;
+    to("/parent", "reglages")
+}
+
+#[derive(Deserialize)]
 struct PerDayForm {
     per_day: String,
 }
@@ -702,6 +761,8 @@ fn app(state: Shared) -> Router {
         .route("/parent/taux", post(parent_rate))
         .route("/parent/lecon", post(parent_unlock))
         .route("/parent/lecons-par-jour", post(parent_lessons_per_day))
+        .route("/parent/essais-par-jour", post(parent_tries_per_day))
+        .route("/parent/lecons/reinitialiser", post(parent_reset_lessons))
         .route("/parent/mouvements/{id}/annuler", post(parent_cancel_move))
         .route("/login", get(auth::login_page).post(auth::login))
         .route("/static/app.css", get(static_css))

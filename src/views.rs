@@ -141,6 +141,9 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("range") => "Ton argent est rangé dans tes pots. 👍",
         Some("tag") => "Dis-nous si c'était un besoin ou une envie.",
         Some("parjour") => "Choisis un nombre de leçons par jour entre 1 et 15.",
+        Some("essais") => "Choisis un nombre d'essais par jour entre 1 et 10.",
+        Some("reinit") => "Leçons remises à zéro : le parcours repart d'aujourd'hui. L'argent n'a pas bougé.",
+        Some("reinitconfirm") => "Coche la case pour confirmer la remise à zéro des leçons.",
         Some("cent") => "La répartition doit faire 100 % en tout.",
         Some("plan") => "Plan d'épargne en place ! Il travaille pour toi chaque semaine. 📅",
         Some("planstop") => "Plan d'épargne arrêté.",
@@ -151,7 +154,7 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("deja") => "Tu as déjà misé sur ce projet cette semaine.",
         _ => return String::new(),
     };
-    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "parjour" | "pasautant" | "tag" | "cent" | "impossible"));
+    let warn = matches!(msg, Some("trop" | "montant" | "nom" | "deja" | "parjour" | "essais" | "reinitconfirm" | "pasautant" | "tag" | "cent" | "impossible"));
     format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
 }
 
@@ -696,12 +699,27 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], per_day: i64) -> String
     layout("Leçons", "Leçons", &html)
 }
 
+/// Phrase sur les essais qui restent aujourd'hui (rien si la leçon est déjà réussie).
+fn tries_line(left: Option<i64>) -> String {
+    match left {
+        None => String::new(),
+        Some(1) => "<p class=\"muted\">Il te reste <b>1 essai</b> aujourd'hui : prends ton temps.</p>".into(),
+        Some(n) => format!("<p class=\"muted\">Il te reste <b>{n} essais</b> aujourd'hui.</p>"),
+    }
+}
+
+const NO_TRIES_LEFT: &str = r#"<h2>🌙 C'est fini pour aujourd'hui</h2>
+<p>Tu as utilisé tous tes essais pour cette leçon. Reviens demain : relis la leçon tranquillement, et tu trouveras !</p>
+<a class="btn btn-big" href="/lecons">Voir les leçons</a>"#;
+
 /// Une leçon ; `answered` : réponses choisies (une par question), pour afficher la correction.
-pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>) -> String {
+/// `left` : essais qui restent aujourd'hui (`None` : leçon déjà réussie, pas de limite).
+pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>, left: Option<i64>) -> String {
     let n = l.id;
     let text: String = l.text.iter().map(|p| format!("<p>{}</p>", esc(p))).collect();
     let several = l.quiz.len() > 1;
     let quiz = match answered {
+        None if left == Some(0) => NO_TRIES_LEFT.to_string(),
         None => {
             let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ n as u64;
             let questions: String = l
@@ -725,7 +743,7 @@ pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>) -> String {
                     format!(r#"<fieldset class="question"><legend><h2>❓ {num}{}</h2></legend>{choices}</fieldset>"#, esc(q.question))
                 })
                 .collect();
-            format!(r#"<form method="post" action="/lecons/{n}" class="quiz">{questions}<button class="btn btn-primary btn-big" type="submit">Valider</button></form>"#)
+            format!(r#"{tries}<form method="post" action="/lecons/{n}" class="quiz">{questions}<button class="btn btn-primary btn-big" type="submit">Valider</button></form>"#, tries = tries_line(left))
         }
         Some(answers) => {
             let all = l.quiz.iter().zip(answers).all(|(q, a)| q.answer == *a);
@@ -762,8 +780,10 @@ pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>) -> String {
                 },
                 retry = if all {
                     "<a class=\"btn btn-big\" href=\"/lecons\">Voir les leçons</a>".to_string()
+                } else if left == Some(0) {
+                    "<p><b>C'était ton dernier essai pour aujourd'hui.</b> Reviens demain : relis la leçon tranquillement, et tu trouveras !</p><a class=\"btn btn-big\" href=\"/lecons\">Voir les leçons</a>".to_string()
                 } else {
-                    format!("<a class=\"btn btn-big\" href=\"/lecons/{n}\">Réessayer</a>")
+                    format!("{}<a class=\"btn btn-big\" href=\"/lecons/{n}\">Réessayer</a>", tries_line(left))
                 },
             )
         }
@@ -966,7 +986,17 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
     <input id="per_day" name="per_day" type="number" min="1" max="15" value="{per_day}">
     <button class="btn" type="submit">Enregistrer</button>
   </form>
+  <form method="post" action="/parent/essais-par-jour" class="form">
+    <label for="tries">Essais par jour pour réussir le quiz d'une leçon (1 à 10)</label>
+    <input id="tries" name="tries" type="number" min="1" max="10" value="{tries}">
+    <button class="btn" type="submit">Enregistrer</button>
+  </form>
+  <p class="muted small">Une leçon déjà réussie peut être refaite sans limite.</p>
   <form method="post" action="/parent/lecon"><button class="btn" type="submit">Débloquer la leçon suivante</button></form>
+  <form method="post" action="/parent/lecons/reinitialiser" class="form">
+    <label class="check"><input type="checkbox" name="sure" value="1" required> Effacer les leçons réussies et repartir de la leçon 1 (l'argent ne bouge pas)</label>
+    <button class="btn" type="submit">Remettre les leçons à zéro</button>
+  </form>
 </section>
 <section class="card">
   <h2>Derniers mouvements</h2>
@@ -1004,6 +1034,7 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
         fixed = percent(s.fixed_bp * 100).trim_end_matches(" %"),
         unlocked = unlocked.min(LESSONS.len() as i64),
         per_day = s.lessons_per_day,
+        tries = s.tries_per_day,
         total = LESSONS.len(),
         moves = moves_list(moves, true),
         invest_on = if s.invest_on { " checked" } else { "" },

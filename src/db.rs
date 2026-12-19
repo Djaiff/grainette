@@ -30,6 +30,14 @@ pub fn open(path: &str) -> Result<Connection> {
              correct INTEGER NOT NULL
          );
 
+         -- Essais au quiz d'une leçon pas encore réussie, par jour (limite réglée par le parent).
+         CREATE TABLE IF NOT EXISTS lesson_tries (
+             lesson INTEGER NOT NULL,
+             day    TEXT    NOT NULL,
+             tries  INTEGER NOT NULL CHECK (tries >= 0),
+             PRIMARY KEY (lesson, day)
+         );
+
          -- Plans d'épargne : chaque semaine, le jour choisi, un montant passe
          -- de « à ranger » (puis du pot Dépenser) vers le pot Épargner ou un objectif.
          CREATE TABLE IF NOT EXISTS savings_plans (
@@ -120,8 +128,12 @@ pub struct Settings {
     pub interest_paid_month: String,
     /// Leçons débloquées en plus par le parent.
     pub extra_lessons: i64,
+    /// Départ du parcours des leçons (date de départ de l'app, ou de la dernière remise à zéro).
+    pub lessons_start: NaiveDate,
     /// Nouvelles leçons débloquées chaque jour (réglage parent, 1 à 15).
     pub lessons_per_day: i64,
+    /// Essais par jour au quiz d'une leçon pas encore réussie (réglage parent, 1 à 10).
+    pub tries_per_day: i64,
     /// Graine de l'installation : fixe les projets et les prix des fusées.
     pub seed: u64,
     /// Onglet Investir activé par le parent.
@@ -175,7 +187,9 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
         allowance_paid_until: date("allowance_paid_until")?.unwrap_or(today),
         interest_paid_month: get(conn, "interest_paid_month")?.unwrap_or_else(|| month(today)),
         extra_lessons: num("extra_lessons", 0)?,
+        lessons_start: date("lessons_start")?.unwrap_or(start),
         lessons_per_day: num("lessons_per_day", 3)?.clamp(1, 15),
+        tries_per_day: num("tries_per_day", 3)?.clamp(1, 10),
         seed: match get(conn, "seed")?.and_then(|v| v.parse().ok()) {
             Some(v) => v,
             None => {
@@ -277,6 +291,10 @@ pub fn save_invest_on(conn: &Connection, on: bool) -> Result<()> {
 
 pub fn save_lessons_per_day(conn: &Connection, n: i64) -> Result<()> {
     set(conn, "lessons_per_day", &n.clamp(1, 15).to_string())
+}
+
+pub fn save_tries_per_day(conn: &Connection, n: i64) -> Result<()> {
+    set(conn, "tries_per_day", &n.clamp(1, 10).to_string())
 }
 
 pub fn unlock_next_lesson(conn: &Connection) -> Result<()> {
@@ -796,10 +814,47 @@ pub fn mark_lesson(conn: &Connection, lesson: i64, correct: bool) -> Result<()> 
     Ok(())
 }
 
+/// Remet le parcours des leçons à zéro : leçons réussies, essais du jour, leçons débloquées
+/// en plus, et le parcours repart d'aujourd'hui. L'argent, les objectifs et les plans ne bougent pas.
+pub fn reset_lessons(conn: &mut Connection, today: NaiveDate) -> Result<()> {
+    let tx = conn.transaction()?;
+    tx.execute("DELETE FROM lessons_done", [])?;
+    tx.execute("DELETE FROM lesson_tries", [])?;
+    set(&tx, "extra_lessons", "0")?;
+    set(&tx, "lessons_start", &today.to_string())?;
+    tx.commit()
+}
+
+/// Leçon déjà réussie au moins une fois ?
+pub fn lesson_passed(conn: &Connection, lesson: i64) -> Result<bool> {
+    Ok(conn
+        .query_row("SELECT correct FROM lessons_done WHERE lesson = ?1", [lesson], |r| r.get::<_, i64>(0))
+        .optional()?
+        .is_some_and(|c| c != 0))
+}
+
+/// Essais déjà utilisés aujourd'hui pour cette leçon.
+pub fn lesson_tries(conn: &Connection, lesson: i64, day: NaiveDate) -> Result<i64> {
+    Ok(conn
+        .query_row("SELECT tries FROM lesson_tries WHERE lesson = ?1 AND day = ?2", params![lesson, day.to_string()], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// Compte un essai pour aujourd'hui.
+pub fn add_lesson_try(conn: &Connection, lesson: i64, day: NaiveDate) -> Result<()> {
+    conn.execute(
+        "INSERT INTO lesson_tries (lesson, day, tries) VALUES (?1, ?2, 1)
+         ON CONFLICT (lesson, day) DO UPDATE SET tries = tries + 1",
+        params![lesson, day.to_string()],
+    )?;
+    Ok(())
+}
+
 /// Leçons débloquées : `lessons_per_day` dès le premier jour, autant chaque jour suivant
 /// (celles qu'elle n'a pas faites s'accumulent), plus celles débloquées par le parent.
 pub fn lessons_unlocked(s: &Settings, today: NaiveDate) -> i64 {
-    ((today - s.start).num_days().max(0) + 1) * s.lessons_per_day + s.extra_lessons
+    ((today - s.lessons_start).num_days().max(0) + 1) * s.lessons_per_day + s.extra_lessons
 }
 
 #[cfg(test)]
@@ -1003,5 +1058,46 @@ mod tests {
         assert_eq!(lessons_unlocked(&s, d("2027-01-11")), 9);
         save_lessons_per_day(&c, 99).unwrap();
         assert_eq!(settings(&c, d("2027-01-04")).unwrap().lessons_per_day, 15);
+    }
+
+    #[test]
+    fn resetting_lessons_keeps_the_money() {
+        let mut c = open(":memory:").unwrap();
+        settings(&c, d("2027-01-04")).unwrap();
+        add_move(&c, d("2027-01-04"), "cadeau", 1000, "", None, "parent").unwrap();
+        sort(&mut c, d("2027-01-04"), [0, 1000, 0]).unwrap();
+        mark_lesson(&c, 1, true).unwrap();
+        add_lesson_try(&c, 2, d("2027-01-10")).unwrap();
+        unlock_next_lesson(&c).unwrap();
+        let s = settings(&c, d("2027-01-10")).unwrap();
+        assert_eq!(lessons_unlocked(&s, d("2027-01-10")), 7 * 3 + 1);
+        reset_lessons(&mut c, d("2027-01-10")).unwrap();
+        let s = settings(&c, d("2027-01-10")).unwrap();
+        assert_eq!(lessons_unlocked(&s, d("2027-01-10")), 3, "comme le premier jour");
+        assert_eq!(s.start, d("2027-01-04"), "la date de départ de l'app ne bouge pas");
+        assert!(lessons_done(&c).unwrap().is_empty());
+        assert_eq!(lesson_tries(&c, 2, d("2027-01-10")).unwrap(), 0);
+        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1000);
+        assert_eq!(moves(&c, 10).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn lesson_tries_count_per_day() {
+        let c = open(":memory:").unwrap();
+        assert_eq!(settings(&c, d("2027-01-04")).unwrap().tries_per_day, 3, "3 essais par défaut");
+        for _ in 0..3 {
+            add_lesson_try(&c, 7, d("2027-01-04")).unwrap();
+        }
+        add_lesson_try(&c, 8, d("2027-01-04")).unwrap();
+        assert_eq!(lesson_tries(&c, 7, d("2027-01-04")).unwrap(), 3);
+        assert_eq!(lesson_tries(&c, 8, d("2027-01-04")).unwrap(), 1, "chaque leçon a son compteur");
+        assert_eq!(lesson_tries(&c, 7, d("2027-01-05")).unwrap(), 0, "un nouveau jour repart de zéro");
+        assert!(!lesson_passed(&c, 7).unwrap());
+        mark_lesson(&c, 7, true).unwrap();
+        assert!(lesson_passed(&c, 7).unwrap());
+        save_tries_per_day(&c, 0).unwrap();
+        assert_eq!(settings(&c, d("2027-01-04")).unwrap().tries_per_day, 1);
+        save_tries_per_day(&c, 50).unwrap();
+        assert_eq!(settings(&c, d("2027-01-04")).unwrap().tries_per_day, 10);
     }
 }
