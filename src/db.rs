@@ -89,8 +89,15 @@ pub struct Settings {
     pub allowance: i64,
     /// Jour du versement, 1 = lundi … 7 = dimanche.
     pub allowance_day: u32,
-    /// Intérêts mensuels sur l'argent des objectifs, en dixièmes de pour cent (20 = 2,0 %).
-    pub interest_permille: i64,
+    /// Taux suivi : celui de la BCE diminué des impôts (par défaut), ou un taux fixé par le parent.
+    pub rate_bce: bool,
+    /// Taux de dépôt de la BCE connu, en points de base (275 = 2,75 % par an), et sa date.
+    pub bce_bp: i64,
+    pub bce_day: String,
+    /// Impôts retirés du taux de la BCE, en points de base (3140 = 31,4 %, flat tax 2026).
+    pub tax_bp: i64,
+    /// Taux annuel net choisi par le parent, en points de base (200 = 2 % par an).
+    pub fixed_bp: i64,
     /// Premier jour d'utilisation : point de départ des leçons hebdomadaires.
     pub start: NaiveDate,
     /// Dernier versement d'argent de poche fait (ou date de départ des versements).
@@ -145,7 +152,11 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
         child_name: get(conn, "child_name")?.unwrap_or_default(),
         allowance: num("allowance", 0)?,
         allowance_day: num("allowance_day", 6)?.clamp(1, 7) as u32,
-        interest_permille: num("interest_permille", 20)?,
+        rate_bce: get(conn, "rate_mode")?.as_deref() != Some("fixe"),
+        bce_bp: num("bce_bp", crate::ecb::DEFAULT_BP)?,
+        bce_day: get(conn, "bce_day")?.unwrap_or_else(|| crate::ecb::DEFAULT_DAY.into()),
+        tax_bp: num("tax_bp", 3140)?.clamp(0, 10_000),
+        fixed_bp: num("fixed_bp", 200)?.clamp(0, 2_000),
         start,
         allowance_paid_until: date("allowance_paid_until")?.unwrap_or(today),
         interest_paid_month: get(conn, "interest_paid_month")?.unwrap_or_else(|| month(today)),
@@ -173,12 +184,48 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
     Ok(s)
 }
 
-pub fn save_settings(conn: &Connection, name: &str, allowance: i64, day: u32, interest_permille: i64) -> Result<()> {
+impl Settings {
+    /// Taux annuel net versé, en millionièmes (18 865 = 1,8865 % par an). Jamais négatif.
+    pub fn net_ppm(&self) -> i64 {
+        let ppm = if self.rate_bce { self.bce_bp * (10_000 - self.tax_bp) / 100 } else { self.fixed_bp * 100 };
+        ppm.max(0)
+    }
+}
+
+/// Intérêts d'un mois sur une somme, au taux annuel net (arrondis au centime le plus proche).
+pub fn monthly_interest(cents: i64, net_ppm: i64) -> i64 {
+    if cents <= 0 || net_ppm <= 0 {
+        return 0;
+    }
+    (cents as i128 * net_ppm as i128 * 2 + 12_000_000) as i64 / 24_000_000
+}
+
+pub fn save_settings(conn: &Connection, name: &str, allowance: i64, day: u32) -> Result<()> {
     set(conn, "child_name", name)?;
     set(conn, "allowance", &allowance.to_string())?;
     set(conn, "allowance_day", &day.to_string())?;
-    set(conn, "interest_permille", &interest_permille.to_string())?;
     Ok(())
+}
+
+/// Réglage du taux : BCE moins les impôts, ou taux fixe annuel.
+pub fn save_rate(conn: &Connection, bce: bool, tax_bp: i64, fixed_bp: i64) -> Result<()> {
+    set(conn, "rate_mode", if bce { "bce" } else { "fixe" })?;
+    set(conn, "tax_bp", &tax_bp.clamp(0, 10_000).to_string())?;
+    set(conn, "fixed_bp", &fixed_bp.clamp(0, 2_000).to_string())
+}
+
+/// Dernier taux lu à la BCE ; `bce_checked` évite de la réinterroger le même jour.
+pub fn save_bce(conn: &Connection, day: NaiveDate, bp: i64) -> Result<()> {
+    set(conn, "bce_bp", &bp.to_string())?;
+    set(conn, "bce_day", &day.to_string())
+}
+
+pub fn bce_checked(conn: &Connection) -> Result<Option<String>> {
+    get(conn, "bce_checked")
+}
+
+pub fn set_bce_checked(conn: &Connection, today: NaiveDate) -> Result<()> {
+    set(conn, "bce_checked", &today.to_string())
 }
 
 pub fn save_split(conn: &Connection, split: [i64; 3]) -> Result<()> {
@@ -254,12 +301,13 @@ pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
         if next > today {
             break;
         }
-        if s.interest_permille > 0 {
+        let ppm = s.net_ppm();
+        if ppm > 0 {
             for g in goals_at(&tx, &(next - Duration::days(1)).to_string())? {
                 if g.done_at.is_some() {
                     continue;
                 }
-                let gain = g.saved * s.interest_permille / 1000;
+                let gain = monthly_interest(g.saved, ppm);
                 if gain > 0 {
                     tx.execute(
                         "INSERT INTO moves (day, kind, amount, label, goal_id, by) VALUES (?1, 'interets', ?2, ?3, ?4, 'auto')",
@@ -269,7 +317,7 @@ pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
                 }
             }
             let pot = pot_at(&tx, Pot::Epargner, &(next - Duration::days(1)).to_string())?;
-            let gain = pot * s.interest_permille / 1000;
+            let gain = monthly_interest(pot, ppm);
             if gain > 0 {
                 tx.execute(
                     "INSERT INTO moves (day, kind, amount, label, by, pot) VALUES (?1, 'interets', ?2, ?3, 'auto', 'epargner')",
@@ -604,11 +652,32 @@ mod tests {
     }
 
     #[test]
+    fn rate_follows_the_ecb_net_of_tax_by_default() {
+        let c = open(":memory:").unwrap();
+        let s = settings(&c, d("2027-01-04")).unwrap();
+        assert!(s.rate_bce);
+        assert_eq!((s.bce_bp, s.tax_bp), (275, 3140));
+        // 2,75 % × (1 − 31,4 %) = 1,8865 % par an.
+        assert_eq!(s.net_ppm(), 18_865);
+        // 30 € pendant un mois : 30 × 1,8865 % / 12 = 4,7 centimes -> 5.
+        assert_eq!(monthly_interest(3_000, s.net_ppm()), 5);
+        assert_eq!(monthly_interest(100, s.net_ppm()), 0);
+        save_bce(&c, d("2027-03-01"), 200).unwrap();
+        save_rate(&c, true, 0, 0).unwrap();
+        assert_eq!(settings(&c, d("2027-03-01")).unwrap().net_ppm(), 20_000, "sans impôts : le taux brut");
+        save_bce(&c, d("2027-03-01"), -50).unwrap();
+        assert_eq!(settings(&c, d("2027-03-01")).unwrap().net_ppm(), 0, "jamais d'intérêts négatifs");
+        save_rate(&c, false, 3140, 150).unwrap();
+        assert_eq!(settings(&c, d("2027-03-01")).unwrap().net_ppm(), 15_000);
+    }
+
+    #[test]
     fn allowance_and_interest_catch_up_once() {
         let mut c = open(":memory:").unwrap();
-        // Départ un lundi 2027-01-04 ; argent de poche 5 € le samedi ; 2 % par mois.
+        // Départ un lundi 2027-01-04 ; argent de poche 5 € le samedi ; taux fixe 12 % par an (1 % par mois).
         settings(&c, d("2027-01-04")).unwrap();
-        save_settings(&c, "Léa", 500, 6, 20).unwrap();
+        save_settings(&c, "Léa", 500, 6).unwrap();
+        save_rate(&c, false, 3140, 1200).unwrap();
         assert_eq!(catch_up(&mut c, d("2027-01-04")).unwrap(), 0);
         assert_eq!(catch_up(&mut c, d("2027-01-16")).unwrap(), 2); // samedis 9 et 16
         assert_eq!(catch_up(&mut c, d("2027-01-16")).unwrap(), 0);
@@ -619,16 +688,16 @@ mod tests {
         add_move(&c, d("2027-01-21"), "depense", 150, "Bonbons", None, "enfant").unwrap();
         assert_eq!(wallet(&c).unwrap(), 50);
 
-        // 1er février : 2 % de 8 € = 16 centimes ; plus les samedis 23 et 30 janvier.
+        // 1er février : 1 % de 8 € = 8 centimes ; plus les samedis 23 et 30 janvier.
         assert_eq!(catch_up(&mut c, d("2027-02-01")).unwrap(), 3);
         let g1 = goal(&c, g).unwrap().unwrap();
-        assert_eq!((g1.saved, g1.interest), (816, 16));
+        assert_eq!((g1.saved, g1.interest), (808, 8));
         assert_eq!(wallet(&c).unwrap(), 1050);
 
         // Deux mois d'absence : les deux mois d'intérêts sont versés, composés.
         catch_up(&mut c, d("2027-04-01")).unwrap();
         let g2 = goal(&c, g).unwrap().unwrap();
-        assert_eq!(g2.saved, 816 + 16 + 16);
+        assert_eq!(g2.saved, 808 + 8 + 8);
 
         complete_goal(&c, g, d("2027-04-02")).unwrap();
         let g3 = goal(&c, g).unwrap().unwrap();
@@ -684,9 +753,10 @@ mod tests {
         add_move(&c, d("2027-01-04"), "cadeau", 1000, "", None, "parent").unwrap();
         sort(&mut c, d("2027-01-04"), [0, 1000, 0]).unwrap();
         catch_up(&mut c, d("2027-02-01")).unwrap();
-        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1020);
+        // Taux BCE net par défaut : 10 € × 1,8865 % / 12 = 1,6 centime -> 2.
+        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1002);
         catch_up(&mut c, d("2027-03-15")).unwrap();
-        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1040); // 2 % de 10,20 € = 20 centimes
+        assert_eq!(pot(&c, Pot::Epargner).unwrap(), 1004);
     }
 
     #[test]

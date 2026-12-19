@@ -3,6 +3,7 @@
 
 mod auth;
 mod db;
+mod ecb;
 mod future;
 mod invest;
 mod lessons;
@@ -407,7 +408,7 @@ async fn future_page(State(st): State<Shared>, Query(q): Query<FutureQuery>) -> 
     let step = |v: i64| (v.clamp(0, 1000) + 25) / 50 * 50;
     let weekly = q.semaine.and_then(|v| v.parse::<i64>().ok()).map(step).unwrap_or_else(|| step(usual));
     let months = q.mois.and_then(|v| v.parse::<u32>().ok()).map(|v| v.clamp(1, 36)).unwrap_or(12);
-    html(future::page(start, weekly, months, s.interest_permille))
+    html(future::page(start, weekly, months, s.net_ppm()))
 }
 
 async fn history(State(st): State<Shared>) -> Page {
@@ -461,27 +462,69 @@ struct SettingsForm {
     name: String,
     allowance: String,
     day: u32,
-    interest: String,
 }
 
-async fn parent_settings(State(st): State<Shared>, Form(f): Form<SettingsForm>) -> Page {
-    let a = f.allowance.trim().trim_end_matches('€').trim();
-    let allowance = if a.is_empty() || a == "0" { Some(0) } else { views::parse_euros(a) };
-    // Intérêts en %, une décimale, de 0 à 10 % par mois.
-    let interest = f
-        .interest
-        .trim()
+#[derive(Deserialize)]
+struct RateForm {
+    #[serde(default)]
+    mode: String,
+    #[serde(default)]
+    tax: String,
+    #[serde(default)]
+    fixed: String,
+}
+
+/// Pourcentage saisi (« 31,4 », « 2 % ») en points de base, s'il est entre 0 et `max` %.
+fn percent_bp(s: &str, max: f64) -> Option<i64> {
+    s.trim()
         .trim_end_matches('%')
         .trim()
         .replace(',', ".")
         .parse::<f64>()
         .ok()
-        .filter(|v| v.is_finite() && (0.0..=10.0).contains(v))
-        .map(|v| (v * 10.0).round() as i64);
-    let (Some(allowance), Some(interest)) = (allowance, interest) else { return to("/parent", "montant") };
+        .filter(|v| v.is_finite() && (0.0..=max).contains(v))
+        .map(|v| (v * 100.0).round() as i64)
+}
+
+async fn parent_rate(State(st): State<Shared>, Form(f): Form<RateForm>) -> Page {
+    let conn = st.conn();
+    let s = db::settings(&conn, st.today())?;
+    let bce = f.mode != "fixe";
+    let tax = if f.tax.trim().is_empty() { Some(s.tax_bp) } else { percent_bp(&f.tax, 100.0) };
+    let fixed = if f.fixed.trim().is_empty() { Some(s.fixed_bp) } else { percent_bp(&f.fixed, 20.0) };
+    let (Some(tax), Some(fixed)) = (tax, fixed) else { return to("/parent", "montant") };
+    db::save_rate(&conn, bce, tax, fixed)?;
+    to("/parent", "reglages")
+}
+
+/// Relit le taux de la BCE une fois par jour, si l'app le suit. Sans réseau, rien ne change.
+async fn sync_bce(st: Shared, today: NaiveDate) {
+    {
+        let conn = st.conn();
+        let Ok(s) = db::settings(&conn, today) else { return };
+        if !s.rate_bce || db::bce_checked(&conn).ok().flatten().as_deref() == Some(today.to_string().as_str()) {
+            return;
+        }
+    }
+    match tokio::task::spawn_blocking(ecb::fetch).await {
+        Ok(Ok((day, bp))) => {
+            let conn = st.conn();
+            if let Err(e) = db::save_bce(&conn, day, bp).and_then(|_| db::set_bce_checked(&conn, today)) {
+                eprintln!("taux BCE : {e}");
+            }
+        }
+        Ok(Err(e)) => eprintln!("taux BCE non mis à jour : {e}"),
+        Err(e) => eprintln!("taux BCE : {e}"),
+    }
+}
+
+async fn parent_settings(State(st): State<Shared>, Form(f): Form<SettingsForm>) -> Page {
+    let a = f.allowance.trim().trim_end_matches('€').trim();
+    let allowance = if a.is_empty() || a == "0" { Some(0) } else { views::parse_euros(a) };
+    let Some(allowance) = allowance else { return to("/parent", "montant") };
     let conn = st.conn();
     db::settings(&conn, st.today())?;
-    db::save_settings(&conn, &clean(&f.name, 30), allowance, f.day.clamp(1, 7), interest)?;
+    db::save_settings(&conn, &clean(&f.name, 30), allowance, f.day.clamp(1, 7))?;
     to("/parent", "reglages")
 }
 
@@ -596,6 +639,7 @@ fn app(state: Shared) -> Router {
         .route("/parent/quitter", post(auth::parent_logout))
         .route("/parent/verser", post(parent_deposit))
         .route("/parent/reglages", post(parent_settings))
+        .route("/parent/taux", post(parent_rate))
         .route("/parent/lecon", post(parent_unlock))
         .route("/parent/lecons-par-jour", post(parent_lessons_per_day))
         .route("/parent/mouvements/{id}/annuler", post(parent_cancel_move))
@@ -672,7 +716,10 @@ async fn serve() {
         let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
         loop {
             tick.tick().await;
-            if let Err(e) = refresh(&mut bg.conn(), Local::now().date_naive()) {
+            let today = Local::now().date_naive();
+            // Taux de la BCE d'abord, pour que les intérêts du 1er du mois l'utilisent.
+            sync_bce(bg.clone(), today).await;
+            if let Err(e) = refresh(&mut bg.conn(), today) {
                 eprintln!("versements automatiques : {e}");
             }
         }

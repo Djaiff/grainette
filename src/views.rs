@@ -441,14 +441,21 @@ pub fn sort_page(available: i64, split: [i64; 3], share_on: bool, msg: Option<&s
     layout("Ranger", "Accueil", &body)
 }
 
+/// Taux en millionièmes affiché en pour cent, deux décimales au plus : 18 865 -> « 1,89 % ».
+pub fn percent(ppm: i64) -> String {
+    let s = format!("{:.2}", ppm as f64 / 10_000.0);
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{} %", s.replace('.', ","))
+}
+
 // ---------- Objectifs ----------
 
 pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) -> String {
     let mut html = format!(
-        "{}<h1>Mes objectifs</h1><p class=\"muted\">🐷 Pot Épargner : <b>{}</b> · intérêts : {} par mois sur le pot Épargner et tes objectifs</p>",
+        "{}<h1>Mes objectifs</h1><p class=\"muted\">🐷 Pot Épargner : <b>{}</b> · intérêts : {} par an sur le pot Épargner et tes objectifs, versés chaque mois</p>",
         notice(msg),
         euros(wallet),
-        format!("{:.1} %", s.interest_permille as f64 / 10.0).replace('.', ","),
+        percent(s.net_ppm()),
     );
     for g in active(goals) {
         let p = progress(g);
@@ -781,10 +788,20 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
     <label for="day">Versé le</label>
     <select id="day" name="day">{days}</select>
     {next_allowance}
-    <label for="interest">Intérêts par mois sur le pot Épargner et les objectifs, en %</label>
-    <input id="interest" name="interest" inputmode="decimal" value="{interest}">
-    <p class="muted small">Un taux généreux (1 à 3 % par mois) rend l'effet visible. Versés le 1er du mois.</p>
     <button class="btn btn-primary btn-big" type="submit">Enregistrer</button>
+  </form>
+</section>
+<section class="card">
+  <h2>Intérêts</h2>
+  <p>Taux versé : <b>{net} par an</b>, sur le pot Épargner et les objectifs, un douzième le 1er de chaque mois.</p>
+  <form method="post" action="/parent/taux" class="form">
+    <label class="check"><input type="radio" name="mode" value="bce"{bce_on}> Taux de dépôt de la BCE, net d'impôts : {bce} au {bce_day}, mis à jour chaque jour</label>
+    <label for="tax">Impôts retirés du taux de la BCE, en % (flat tax 2026 : 31,4)</label>
+    <input id="tax" name="tax" inputmode="decimal" value="{tax}">
+    <label class="check"><input type="radio" name="mode" value="fixe"{fixed_on}> Taux fixe que je choisis</label>
+    <label for="fixed">Taux fixe net, en % par an (0 à 20)</label>
+    <input id="fixed" name="fixed" inputmode="decimal" value="{fixed}">
+    <button class="btn" type="submit">Enregistrer</button>
   </form>
 </section>
 <section class="card">
@@ -850,7 +867,13 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
             ),
             None => String::new(),
         },
-        interest = format!("{:.1}", s.interest_permille as f64 / 10.0).replace('.', ","),
+        net = percent(s.net_ppm()),
+        bce = percent(s.bce_bp * 100),
+        bce_day = s.bce_day.split('-').rev().collect::<Vec<_>>().join("/"),
+        bce_on = if s.rate_bce { " checked" } else { "" },
+        fixed_on = if s.rate_bce { "" } else { " checked" },
+        tax = percent(s.tax_bp * 100).trim_end_matches(" %"),
+        fixed = percent(s.fixed_bp * 100).trim_end_matches(" %"),
         unlocked = unlocked.min(LESSONS.len() as i64),
         per_day = s.lessons_per_day,
         total = LESSONS.len(),
