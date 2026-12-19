@@ -305,7 +305,8 @@ fieldset.question legend { padding: 0; }
 .garden-scene h2, .garden-scene .caption { position: relative; }
 .garden-scene .caption { color: var(--text); font-weight: 700; margin: 0 0 .2rem; }
 :root[data-sky="night"] .garden-scene h2, :root[data-sky="night"] .garden-scene .caption { color: #f4f8f0; }
-.bed { position: relative; display: flex; gap: .2rem; justify-content: space-around; align-items: flex-end; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: .1rem; }
+.bed { position: relative; display: flex; gap: .2rem; justify-content: space-around; align-items: flex-end; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: .1rem; scrollbar-width: none; }
+.bed::-webkit-scrollbar { display: none; }
 .bed a { flex: 0 0 5.6rem; scroll-snap-align: center; display: flex; flex-direction: column; align-items: center; text-decoration: none; color: var(--text); }
 .bed .plant { width: 78px; }
 .bed .tag {
@@ -330,3 +331,40 @@ fieldset.question legend { padding: 0; }
 .bar i { background: linear-gradient(90deg, var(--leaf), var(--accent)); }
 .stat { border-radius: 18px; }
 .stat b { font-family: "Baloo 2", "Nunito", sans-serif; font-size: 1.3rem; }
+
+/* ---------- Grand écran : menu sur le côté, contenu en colonnes ---------- */
+@media (min-width: 900px) {
+  body { padding-bottom: 2rem; }
+  .top { padding-left: 2rem; padding-right: 2rem; padding-bottom: 3.4rem; }
+  .top::after { height: 3.4rem; }
+  .brand { font-size: 1.9rem; }
+  .tabbar {
+    position: fixed; top: 7.2rem; bottom: auto; left: 1.2rem; right: auto; width: 12rem; margin: 0;
+    flex-direction: column; gap: .2rem; padding: .5rem;
+  }
+  .tabbar a { flex-direction: row; gap: .7rem; padding: .7rem .9rem; font-size: 1rem; }
+  .tabbar .ti { font-size: 1.35rem; }
+  main { max-width: 100rem; margin-top: -1.6rem; padding: 0 2rem 2rem 15rem; }
+  h1 { font-size: 2.4rem; }
+
+  /* Pages en grille : titres et messages sur toute la largeur. */
+  main[data-page="Accueil"], main[data-page="Objectifs"], main[data-page="Investir"] {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1.2rem; align-items: start;
+  }
+  main[data-page] > h1, main[data-page] > .notice, main[data-page] > p { grid-column: 1 / -1; }
+  main[data-page="Accueil"] > .garden-scene { min-height: 100%; display: flex; flex-direction: column; }
+  main[data-page="Accueil"] > .garden-scene .bed { margin-top: auto; }
+  main[data-page="Accueil"] .bed .plant { width: 104px; }
+  main[data-page="Accueil"] .bed a { flex-basis: 7.4rem; }
+
+  main[data-page="Investir"] > section:not(.card) { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 1rem; align-items: start; }
+  main[data-page="Investir"] > section:not(.card) > :not(article) { grid-column: 1 / -1; }
+
+  ul.lessons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .8rem; }
+  main[data-page="Historique"], main[data-page="Leçons"] > .lesson, main[data-page="Leçons"] > article { max-width: 60rem; }
+}
+@media (min-width: 1300px) {
+  main[data-page="Objectifs"], main[data-page="Accueil"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  main[data-page="Accueil"] > .garden-scene { grid-column: span 2; }
+  ul.lessons { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
