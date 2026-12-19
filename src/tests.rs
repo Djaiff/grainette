@@ -457,6 +457,12 @@ async fn child_edits_and_deletes_a_goal() {
     assert_eq!((g.name.as_str(), g.icon.as_str(), g.target, g.saved), ("Rollers", "👟", 500, 600));
     let (_, _, page) = send(&r, get("/objectifs", "")).await;
     assert!(page.contains("Je l&#39;ai acheté") || page.contains("Je l'ai acheté"), "objectif atteint avec le nouveau prix");
+    // Acheté à 5 € avec 6 € mis : seul le prix part, 1 € revient dans le pot Épargner.
+    send(&r, post("/objectifs", "", "name=Livre&target=5")).await;
+    send(&r, post("/objectifs/2/epargne", "", "amount=4")).await;
+    send(&r, post("/objectifs/2/modifier", "", "name=Livre&target=3")).await;
+    send(&r, post("/objectifs/2/achete", "", "")).await;
+    assert_eq!(db::pot(&st.conn(), db::Pot::Epargner).unwrap(), 100);
 
     // Champs invalides refusés, image inconnue ignorée.
     let (_, h, _) = send(&r, post("/objectifs/1/modifier", "", "name=&target=5")).await;
@@ -469,7 +475,7 @@ async fn child_edits_and_deletes_a_goal() {
     // Supprimer : l'argent revient dans le pot Épargner.
     let (_, h, _) = send(&r, post("/objectifs/1/abandon", "", "")).await;
     assert_eq!(location(&h), "/objectifs?m=abandon");
-    assert_eq!(db::pot(&st.conn(), db::Pot::Epargner).unwrap(), 1000);
+    assert_eq!(db::pot(&st.conn(), db::Pot::Epargner).unwrap(), 700, "6 € reviennent ; 3 € dépensés pour le livre");
     let (st2, _, _) = send(&r, post("/objectifs/1/modifier", "", "name=X&target=5")).await;
     assert_eq!(st2, StatusCode::NOT_FOUND, "un objectif supprimé ne se modifie plus");
 }

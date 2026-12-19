@@ -652,10 +652,15 @@ pub fn update_goal(conn: &Connection, id: i64, name: &str, icon: &str, target: i
 /// Objectif atteint et acheté : l'argent épargné sort de l'objectif.
 pub fn complete_goal(conn: &Connection, id: i64, today: NaiveDate) -> Result<()> {
     if let Some(g) = goal(conn, id)? {
-        if g.saved > 0 {
+        // Seul le prix est dépensé ; ce qui dépasse (intérêts, prix baissé) revient dans le pot Épargner.
+        let spent = g.saved.min(g.target);
+        if g.saved > spent {
+            add_move(conn, today, "retrait", g.saved - spent, &format!("Reste de {} {}", g.icon, g.name), Some(id), "enfant")?;
+        }
+        if spent > 0 {
             conn.execute(
                 "INSERT INTO moves (day, kind, amount, label, goal_id) VALUES (?1, 'achat', ?2, ?3, ?4)",
-                params![today.to_string(), g.saved, format!("{} {}", g.icon, g.name), id],
+                params![today.to_string(), spent, format!("{} {}", g.icon, g.name), id],
             )?;
         }
         conn.execute("UPDATE goals SET done_at = ?2 WHERE id = ?1", params![id, today.to_string()])?;
