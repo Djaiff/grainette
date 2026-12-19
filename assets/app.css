@@ -57,7 +57,7 @@ p { margin: .45rem 0; }
   position: relative; z-index: 5; display: flex; align-items: center; gap: .3rem;
   padding: .7rem 1rem 2.6rem; padding-top: calc(.7rem + env(safe-area-inset-top));
   background:
-    radial-gradient(circle at 62% 42%, var(--sun) 0 1.15rem, color-mix(in srgb, var(--sun) 35%, transparent) 1.2rem 1.9rem, transparent 2rem),
+    radial-gradient(circle at 47% 42%, var(--sun) 0 1.15rem, color-mix(in srgb, var(--sun) 35%, transparent) 1.2rem 1.9rem, transparent 2rem),
     linear-gradient(180deg, var(--sky1), var(--sky2));
   overflow: hidden;
 }
@@ -82,7 +82,7 @@ p { margin: .45rem 0; }
 }
 .icon-btn:hover { background: #fff; }
 .top form.logout { margin: 0; position: relative; }
-main { max-width: 34rem; margin: -1.2rem auto 0; padding: 0 1rem 1rem; position: relative; z-index: 6; }
+main { max-width: 34rem; margin: .4rem auto 0; padding: 0 1rem 1rem; position: relative; z-index: 6; }
 
 .tabbar {
   position: fixed; left: .6rem; right: .6rem; bottom: calc(.6rem + env(safe-area-inset-bottom)); z-index: 7;
@@ -345,7 +345,7 @@ fieldset.question legend { padding: 0; }
   }
   .tabbar a { flex-direction: row; gap: .7rem; padding: .7rem .9rem; font-size: 1rem; }
   .tabbar .ti { font-size: 1.35rem; }
-  main { max-width: 100rem; margin-top: -1.6rem; padding: 0 2rem 2rem 15rem; }
+  main { max-width: 100rem; margin-top: .6rem; padding: 0 2rem 2rem 15rem; }
   h1 { font-size: 2.4rem; }
 
   /* Pages en grille : titres et messages sur toute la largeur. */
