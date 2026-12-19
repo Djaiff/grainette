@@ -96,6 +96,7 @@ pub fn layout(title: &str, active: &str, body: &str) -> String {
     <a class="brand" href="/">🌱 Grainette</a>
     <button class="icon-btn" type="button" data-theme-toggle aria-label="Thème clair ou sombre" title="Thème clair ou sombre">🌗</button>
     <a class="icon-btn" href="/parent" aria-label="Espace parent" title="Espace parent">🔒</a>
+    <form method="post" action="/deconnexion" class="logout"><button class="icon-btn" type="submit" aria-label="Se déconnecter" title="Se déconnecter">🚪</button></form>
   </header>
   <main data-page="{page}">
 {body}

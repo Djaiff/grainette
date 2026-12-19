@@ -479,3 +479,22 @@ async fn child_edits_and_deletes_a_goal() {
     let (st2, _, _) = send(&r, post("/objectifs/1/modifier", "", "name=X&target=5")).await;
     assert_eq!(st2, StatusCode::NOT_FOUND, "un objectif supprimé ne se modifie plus");
 }
+
+#[tokio::test]
+async fn logout_closes_the_app_and_parent_sessions() {
+    let r = router(state(true, "2027-01-04"));
+    let both = login(&r, PARENT).await;
+    let (_, _, home) = send(&r, get("/", &both)).await;
+    assert!(home.contains("action=\"/deconnexion\"") && home.contains("Se déconnecter"));
+    let (st, h, _) = send(&r, post("/deconnexion", &both, "")).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/login"));
+    let cleared: Vec<_> = h.get_all(header::SET_COOKIE).iter().map(|v| v.to_str().unwrap().to_string()).collect();
+    assert_eq!(cleared.len(), 2);
+    assert!(cleared.iter().all(|c| c.contains("Max-Age=0")), "{cleared:?}");
+    // Les anciens jetons ne marchent plus, même renvoyés tels quels.
+    let (st, h, _) = send(&r, get("/", &both)).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/login"));
+    let (st, h, _) = send(&r, get("/parent", &both)).await;
+    assert_eq!(st, StatusCode::SEE_OTHER);
+    assert!(location(&h).contains("login"));
+}

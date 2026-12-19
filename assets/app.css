@@ -81,6 +81,7 @@ p { margin: .45rem 0; }
   border: 0; background: color-mix(in srgb, #fff 55%, transparent); font-size: 1.2rem; cursor: pointer; text-decoration: none;
 }
 .icon-btn:hover { background: #fff; }
+.top form.logout { margin: 0; position: relative; }
 main { max-width: 34rem; margin: -1.2rem auto 0; padding: 0 1rem 1rem; position: relative; z-index: 6; }
 
 .tabbar {

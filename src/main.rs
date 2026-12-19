@@ -696,6 +696,7 @@ fn app(state: Shared) -> Router {
         .route("/parent", get(parent_page))
         .route("/parent/login", get(auth::parent_login_page).post(auth::parent_login))
         .route("/parent/quitter", post(auth::parent_logout))
+        .route("/deconnexion", post(auth::logout))
         .route("/parent/verser", post(parent_deposit))
         .route("/parent/reglages", post(parent_settings))
         .route("/parent/taux", post(parent_rate))
