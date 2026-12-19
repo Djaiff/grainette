@@ -217,7 +217,7 @@ h3 { font-size: 1.08rem; margin: 0; }
 .offer-head { display: flex; gap: .7rem; align-items: center; margin-bottom: .3rem; }
 .risk { font-size: .78rem; font-weight: 700; padding: .1rem .55rem; border-radius: 999px; background: var(--soft); color: var(--muted); white-space: nowrap; }
 .risk.r1 { color: var(--pos); } .risk.r3 { color: var(--neg); }
-dl.facts { display: grid; grid-template-columns: 1fr 1fr; gap: .45rem; margin: .6rem 0 0; }
+dl.facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem; margin: .6rem 0 0; }
 dl.facts > div { background: var(--soft); border-radius: 14px; padding: .45rem .6rem; }
 dl.facts dt { font-size: .75rem; color: var(--muted); font-weight: 600; }
 dl.facts dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -265,7 +265,8 @@ form.split .btn { grid-column: 1 / -1; }
 .chart .end { fill: var(--accent); stroke: var(--card); stroke-width: 2; }
 .chart .hit { fill: transparent; }
 .chart .hit:hover { fill: var(--accent); fill-opacity: .25; }
-dl.facts.mine { grid-template-columns: repeat(3, 1fr); }
+dl.facts.mine { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+dl.facts dt, dl.facts dd { overflow-wrap: break-word; hyphens: auto; }
 
 /* Machine à futur : bleu = mis par l'enfant, doré = intérêts */
 :root { --blue: #2f6fd0; --gold: #d49a12; }
@@ -357,7 +358,7 @@ fieldset.question legend { padding: 0; }
   main[data-page="Accueil"] .bed .plant { width: 104px; }
   main[data-page="Accueil"] .bed a { flex-basis: 7.4rem; }
 
-  main[data-page="Investir"] > section:not(.card) { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 1rem; align-items: start; }
+  main[data-page="Investir"] > section:not(.card) { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1rem; align-items: start; }
   main[data-page="Investir"] > section:not(.card) > :not(article) { grid-column: 1 / -1; }
 
   ul.lessons { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 .8rem; }
@@ -367,4 +368,5 @@ fieldset.question legend { padding: 0; }
   main[data-page="Objectifs"], main[data-page="Accueil"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   main[data-page="Accueil"] > .garden-scene { grid-column: span 2; }
   ul.lessons { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  main[data-page="Investir"] > section:not(.card) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
