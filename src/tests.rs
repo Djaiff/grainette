@@ -118,6 +118,7 @@ async fn repeated_wrong_codes_block_the_address() {
 async fn a_child_saves_spends_and_reaches_a_goal() {
     let st = state(false, "2027-01-04");
     let r = router(st.clone());
+    send(&r, post("/parent/partager", "", "on=1")).await;
     // Le parent verse un cadeau de 20 € et règle les intérêts.
     send(&r, post("/parent/verser", "", "kind=cadeau&amount=20&label=Mamie")).await;
     let (_, h, _) = send(&r, post("/parent/reglages", "", "name=L%C3%A9a&allowance=5&day=6&interest=2")).await;
@@ -214,6 +215,7 @@ async fn parent_can_correct_and_cancel() {
     assert_eq!(db::wallet(&st.conn()).unwrap(), 1000);
     let (_, h, _) = send(&r, post("/parent/reglages", "", "name=x&allowance=5&day=6&interest=50")).await;
     assert_eq!(location(&h), "/parent?m=montant", "intérêts plafonnés à 10 %");
+    send(&r, post("/parent/partager", "", "on=1")).await;
     let (_, h, _) = send(&r, post("/parent/repartition", "", "depenser=50&epargner=40&partager=20")).await;
     assert_eq!(location(&h), "/parent?m=cent");
     send(&r, post("/parent/repartition", "", "depenser=30&epargner=60&partager=10")).await;
@@ -300,13 +302,13 @@ async fn future_machine() {
     assert!(page.contains("<b>10 €</b>") && page.contains("<b>1 mois</b>"));
     assert!(!page.contains("Aujourd&#39;hui") && !page.contains("Aujourd'hui"));
 
-    // Avec 15 € dans Épargner et 5 € d'argent de poche (40 % à épargner = 2 €) :
+    // Avec 15 € dans Épargner et 5 € d'argent de poche (50 % à épargner = 2,50 €) :
     // la simulation part de son épargne, et « rien ajouté » reste possible.
     send(&r, post("/parent/verser", "", "kind=cadeau&amount=15")).await;
     send(&r, post("/ranger", "", "depenser=0&epargner=15&partager=0")).await;
     send(&r, post("/parent/reglages", "", "name=L%C3%A9a&allowance=5&day=6&interest=2")).await;
     let (_, _, page) = send(&r, get("/futur", "")).await;
-    assert!(page.contains("<b>15 €</b> d") && page.contains("<b>2 €</b> de côté"), "{page}");
+    assert!(page.contains("<b>15 €</b> d") && page.contains("<b>2,50 €</b> de côté"), "{page}");
     let (_, _, page) = send(&r, get("/futur?semaine=0&mois=12", "")).await;
     assert!(page.contains("n&#39;y touches pas") || page.contains("n'y touches pas"), "{page}");
     assert!(page.contains("19,02 €"), "15 € × 1,02^12");
@@ -366,4 +368,33 @@ async fn lessons_per_day_needs_the_parent_and_a_valid_number() {
     assert_eq!(db::settings(&st.conn(), day("2026-12-18")).unwrap().lessons_per_day, 3);
     send(&r, post("/parent/lecons-par-jour", &parent, "per_day=5")).await;
     assert_eq!(db::settings(&st.conn(), day("2026-12-18")).unwrap().lessons_per_day, 5);
+}
+
+#[tokio::test]
+async fn share_pot_closed_by_default_and_reopenable() {
+    let st = state(false, "2027-01-04");
+    let r = router(st.clone());
+    // Fermé : deux pots, rien à ranger dans Partager, la dépense va dans Dépenser.
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=10")).await;
+    let (_, _, page) = send(&r, get("/ranger", "")).await;
+    assert!(!page.contains("name=\"partager\"") && !page.contains("💝"), "{page}");
+    send(&r, post("/ranger", "", "depenser=5&epargner=3&partager=2")).await;
+    assert_eq!(db::pots(&st.conn()).unwrap(), [200, 500, 300, 0], "les 2 € de Partager restent à ranger");
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(home.contains("class=\"pots two\"") && !home.contains("Partager"));
+    let (_, _, page) = send(&r, get("/depense", "")).await;
+    assert!(!page.contains("value=\"partager\""));
+    send(&r, post("/depense", "", "amount=1&label=Bonbons&tag=envie&pot=partager")).await;
+    assert_eq!(db::pots(&st.conn()).unwrap()[1], 400);
+
+    // Rouvert par le parent : trois pots ; refermé : ce qu'il contient passe dans Épargner.
+    send(&r, post("/parent/partager", "", "on=1")).await;
+    send(&r, post("/ranger", "", "depenser=0&epargner=0&partager=2")).await;
+    assert_eq!(db::pots(&st.conn()).unwrap(), [0, 400, 300, 200]);
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(home.contains("Partager") && !home.contains("pots two"));
+    send(&r, post("/parent/partager", "", "")).await;
+    assert_eq!(db::pots(&st.conn()).unwrap(), [0, 400, 500, 0]);
+    let (_, _, hist) = send(&r, get("/historique", "")).await;
+    assert!(hist.contains("Venu du pot Partager"), "{hist}");
 }

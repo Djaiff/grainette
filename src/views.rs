@@ -287,7 +287,7 @@ pub fn home(h: Home) -> String {
         wallet = euros(h.pots.iter().sum()),
         to_sort = to_sort(h.pots[0]),
         total = total_line(h.pots.iter().sum(), goals.iter().map(|g| g.saved).sum(), h.invested, h.invest_result),
-        pots = pots_grid(&h.pots),
+        pots = pots_grid(&h.pots, h.settings.share_on),
         plant = plant::svg(p, 120, &plant_caption),
         received = euros(received),
         spent = euros(spent),
@@ -327,26 +327,38 @@ fn to_sort(amount: i64) -> String {
     format!(r#"<a class="to-sort" href="/ranger">📥 <b>{}</b> à ranger dans tes pots →</a>"#, euros(amount))
 }
 
-/// Les trois pots, côte à côte.
-pub fn pots_grid(pots: &[i64; 4]) -> String {
+/// Les pots côte à côte (Partager seulement s'il est ouvert).
+pub fn pots_grid(pots: &[i64; 4], share_on: bool) -> String {
     let tiles: String = Pot::SORTED
         .iter()
         .zip(&pots[1..])
+        .filter(|(p, _)| share_on || **p != Pot::Partager)
         .map(|(p, v)| format!(r#"<div class="pot"><span>{}</span><b>{}</b><small>{}</small></div>"#, p.icon(), euros(*v), p.label()))
         .collect();
-    format!("<div class=\"pots\">{tiles}</div>")
+    let class = if share_on { "pots" } else { "pots two" };
+    format!("<div class=\"{class}\">{tiles}</div>")
 }
 
-pub fn spend_page(pots: [i64; 4], msg: Option<&str>) -> String {
+pub fn spend_page(pots: [i64; 4], share_on: bool, msg: Option<&str>) -> String {
+    let which = if share_on {
+        format!(
+            r#"<fieldset class="seg"><legend>Avec quel pot ?</legend>
+      <label><input type="radio" name="pot" value="depenser" checked><span>🛍️ Dépenser<small>{dep}</small></span></label>
+      <label><input type="radio" name="pot" value="partager"><span>💝 Partager<small>{par}</small></span></label>
+    </fieldset>"#,
+            dep = euros(pots[1]),
+            par = euros(pots[3]),
+        )
+    } else {
+        format!(r#"<input type="hidden" name="pot" value="depenser"><p class="muted">Dans ton pot 🛍️ Dépenser : <b>{}</b></p>"#, euros(pots[1]))
+    };
+    let tip = if share_on { " Le pot Partager sert aux cadeaux et aux dons." } else { "" };
     let body = format!(
         r#"{notice}
 <h1>J'ai dépensé</h1>
 <section class="card">
   <form method="post" action="/depense" class="form">
-    <fieldset class="seg"><legend>Avec quel pot ?</legend>
-      <label><input type="radio" name="pot" value="depenser" checked><span>🛍️ Dépenser<small>{dep}</small></span></label>
-      <label><input type="radio" name="pot" value="partager"><span>💝 Partager<small>{par}</small></span></label>
-    </fieldset>
+    {which}
     <label for="amount">Combien ?</label>
     <input id="amount" name="amount" inputmode="decimal" placeholder="2,50" required autofocus>
     <label for="label">Pour quoi ?</label>
@@ -357,11 +369,9 @@ pub fn spend_page(pots: [i64; 4], msg: Option<&str>) -> String {
     </fieldset>
     <button class="btn btn-primary btn-big" type="submit">C'est noté</button>
   </form>
-  <p class="tip">💡 Une envie, ce n'est pas interdit ! C'est juste bien de savoir la reconnaître. Le pot Partager sert aux cadeaux et aux dons.</p>
+  <p class="tip">💡 Une envie, ce n'est pas interdit ! C'est juste bien de savoir la reconnaître.{tip}</p>
 </section>"#,
         notice = notice(msg),
-        dep = euros(pots[1]),
-        par = euros(pots[3]),
     );
     layout("J'ai dépensé", "Accueil", &body)
 }
@@ -379,7 +389,7 @@ fn plain_euros(cents: i64) -> String {
     euros(cents).trim_end_matches(" €").to_string()
 }
 
-pub fn sort_page(available: i64, split: [i64; 3], msg: Option<&str>) -> String {
+pub fn sort_page(available: i64, split: [i64; 3], share_on: bool, msg: Option<&str>) -> String {
     let form = if available <= 0 {
         "<p>Rien à ranger pour l'instant. Quand tu recevras de l'argent, il arrivera ici.</p>".to_string()
     } else {
@@ -388,6 +398,7 @@ pub fn sort_page(available: i64, split: [i64; 3], msg: Option<&str>) -> String {
             .iter()
             .zip(a)
             .zip(split)
+            .filter(|((p, _), _)| share_on || **p != Pot::Partager)
             .map(|((p, v), pct)| {
                 format!(
                     r#"<div class="sort-row"><label for="s{k}">{icon} {label} <small class="muted">conseillé : {pct} %</small></label><input id="s{k}" name="{k}" inputmode="decimal" value="{v}" data-sort></div>"#,
@@ -421,10 +432,11 @@ pub fn sort_page(available: i64, split: [i64; 3], msg: Option<&str>) -> String {
   <ul class="plain">
     <li>🛍️ <b>Dépenser</b> : pour les petits plaisirs et les achats de tous les jours.</li>
     <li>🐷 <b>Épargner</b> : pour tes objectifs et pour investir. Il gagne des intérêts chaque mois.</li>
-    <li>💝 <b>Partager</b> : pour faire des cadeaux ou donner à une association.</li>
+    {share}
   </ul>
 </section>"#,
         notice = notice(msg),
+        share = if share_on { "<li>💝 <b>Partager</b> : pour faire des cadeaux ou donner à une association.</li>" } else { "" },
     );
     layout("Ranger", "Accueil", &body)
 }
@@ -781,9 +793,17 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
   <form method="post" action="/parent/repartition" class="form split">
     <label>🛍️ Dépenser (%)<input name="depenser" type="number" min="0" max="100" value="{s0}"></label>
     <label>🐷 Épargner (%)<input name="epargner" type="number" min="0" max="100" value="{s1}"></label>
-    <label>💝 Partager (%)<input name="partager" type="number" min="0" max="100" value="{s2}"></label>
+    {share_split}
     <button class="btn" type="submit">Enregistrer</button>
   </form>
+</section>
+<section class="card">
+  <h2>Pot Partager</h2>
+  <form method="post" action="/parent/partager" class="form">
+    <label class="check"><input type="checkbox" name="on" value="1"{share_on}> Pot 💝 Partager ouvert (cadeaux, dons)</label>
+    <button class="btn" type="submit">Enregistrer</button>
+  </form>
+  <p class="muted small">Fermé : seulement Dépenser et Épargner. Ce qu'il contenait passe dans Épargner, et sa part de la répartition aussi.</p>
 </section>
 <section class="card">
   <h2>Investir</h2>
@@ -809,11 +829,16 @@ pub fn parent_page(s: &Settings, pots: [i64; 4], moves: &[Move], unlocked: i64, 
 </section>
 <form method="post" action="/parent/quitter"><button class="btn btn-big" type="submit">Quitter l'espace parent</button></form>"#,
         notice = notice(msg),
-        pots = format!("{}<p class=\"muted small\">À ranger : {}</p>", pots_grid(&pots), euros(pots[0])),
+        pots = format!("{}<p class=\"muted small\">À ranger : {}</p>", pots_grid(&pots, s.share_on), euros(pots[0])),
         pot_options = Pot::ALL.iter().map(|p| format!("<option value=\"{}\">{} {}</option>", p.key(), p.icon(), p.label())).collect::<String>(),
         s0 = s.split[0],
         s1 = s.split[1],
-        s2 = s.split[2],
+        share_split = if s.share_on {
+            format!(r#"<label>💝 Partager (%)<input name="partager" type="number" min="0" max="100" value="{}"></label>"#, s.split[2])
+        } else {
+            String::new()
+        },
+        share_on = if s.share_on { " checked" } else { "" },
         name = esc(&s.child_name),
         allowance = euros(s.allowance).trim_end_matches(" €"),
         next_allowance = match next_allowance(s) {
