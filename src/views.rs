@@ -111,7 +111,8 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("retrait") => "L'argent est revenu dans ton pot Épargner.",
         Some("objectif") => "Nouvel objectif créé ! 🎯",
         Some("achete") => "Félicitations, tu as réussi ton objectif ! 🎉",
-        Some("abandon") => "Objectif abandonné : l'argent est revenu dans ton pot Épargner.",
+        Some("abandon") => "Objectif supprimé : l'argent est revenu dans ton pot Épargner.",
+        Some("modifie") => "Objectif modifié. ✏️",
         Some("trop") => "Tu n'as pas assez d'argent pour ça.",
         Some("montant") => "Le montant n'est pas valide. Exemple : 2,50",
         Some("nom") => "Donne un nom à ton objectif.",
@@ -528,7 +529,7 @@ pub fn goals_page(goals: &[Goal], plans: &[Plan], wallet: i64, s: &Settings, msg
             r#"<article class="card goal" id="g{id}">
   <div class="goal-head">{plant}<div><h2>{icon} {name}</h2><p class="money-sm">{saved} <small>sur {target}</small></p>{bar}<p class="muted small">{left}</p>{interest}</div></div>
   {done}
-  <details{open}><summary>Mettre de côté ou reprendre</summary>
+  <details{open}><summary>Mettre de côté, reprendre ou modifier</summary>
     <form method="post" action="/objectifs/{id}/epargne" class="inline">
       <input name="amount" inputmode="decimal" placeholder="Montant" required aria-label="Montant à mettre de côté">
       <button class="btn btn-primary" type="submit">Mettre de côté</button>
@@ -537,8 +538,19 @@ pub fn goals_page(goals: &[Goal], plans: &[Plan], wallet: i64, s: &Settings, msg
       <input name="amount" inputmode="decimal" placeholder="Montant" required aria-label="Montant à reprendre">
       <button class="btn" type="submit">Reprendre</button>
     </form>
-    <form method="post" action="/objectifs/{id}/abandon" onsubmit="return confirm('Abandonner cet objectif ? L\'argent reviendra dans ton pot Épargner.')">
-      <button class="btn btn-ghost" type="submit">Abandonner l'objectif</button>
+    <details class="edit"><summary>✏️ Modifier l'objectif</summary>
+      <form method="post" action="/objectifs/{id}/modifier" class="form">
+        <label for="n{id}">Nom</label>
+        <input id="n{id}" name="name" maxlength="40" required value="{name}">
+        <label for="i{id}">Image</label>
+        <select id="i{id}" name="icon">{icon_options}</select>
+        <label for="t{id}">Prix</label>
+        <input id="t{id}" name="target" inputmode="decimal" required value="{target_plain}">
+        <button class="btn btn-primary" type="submit">Enregistrer</button>
+      </form>
+    </details>
+    <form method="post" action="/objectifs/{id}/abandon" onsubmit="return confirm('Supprimer cet objectif ? L\'argent déjà mis reviendra dans ton pot Épargner.')">
+      <button class="btn btn-ghost" type="submit">🗑️ Supprimer l'objectif</button>
     </form>
   </details>
 </article>"#,
@@ -550,6 +562,11 @@ pub fn goals_page(goals: &[Goal], plans: &[Plan], wallet: i64, s: &Settings, msg
             target = euros(g.target),
             bar = bar(p),
             left = weeks_left(g, s, plans),
+            icon_options = ICONS
+                .iter()
+                .map(|ic| format!("<option value=\"{ic}\"{}>{ic}</option>", if *ic == g.icon { " selected" } else { "" }))
+                .collect::<String>(),
+            target_plain = plain_euros(g.target),
             interest = if g.interest > 0 { format!("<p class=\"small pos\">🌱 {} gagnés en intérêts</p>", euros(g.interest)) } else { String::new() },
             done = if reached {
                 format!(
