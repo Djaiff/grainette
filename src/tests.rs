@@ -363,3 +363,34 @@ async fn share_pot_closed_by_default_and_reopenable() {
     let (_, _, hist) = send(&r, get("/historique", "")).await;
     assert!(hist.contains("Venu du pot Partager"), "{hist}");
 }
+
+#[tokio::test]
+async fn child_sets_up_a_savings_plan() {
+    let st = state(false, "2027-01-09"); // un samedi
+    let r = router(st.clone());
+    send(&r, post("/parent/taux", "", "mode=fixe&fixed=0")).await;
+    send(&r, post("/parent/verser", "", "kind=cadeau&amount=10")).await;
+    send(&r, post("/objectifs", "", "name=V%C3%A9lo&icon=%F0%9F%9A%B2&target=50")).await;
+    let (_, _, page) = send(&r, get("/objectifs", "")).await;
+    assert!(page.contains("Mes plans d&#39;épargne") || page.contains("Mes plans d'épargne"));
+    assert!(page.contains("<option value=\"1\">🚲 Vélo</option>"), "{page}");
+    // 2 € chaque samedi pour le vélo : c'est aujourd'hui, le premier virement est fait.
+    let (_, h, _) = send(&r, post("/plans", "", "amount=2&day=6&target=1")).await;
+    assert_eq!(location(&h), "/objectifs?m=plan");
+    let (_, _, page) = send(&r, get("/objectifs", "")).await;
+    assert!(page.contains("<b>2 €</b> chaque samedi → 🚲 Vélo") && page.contains("1 fois déjà"), "{page}");
+    assert!(page.contains("2 € sur 50 €") || page.contains("2 € <small>sur 50 €"), "{page}");
+    assert!(page.contains("environ 24 semaines avec ton plan d&#39;épargne") || page.contains("environ 24 semaines avec ton plan d'épargne"), "{page}");
+    // La machine à futur prend les plans comme montant par semaine.
+    let (_, _, fut) = send(&r, get("/futur", "")).await;
+    assert!(fut.contains("<b>2 €</b> de côté"), "{fut}");
+    // Montant invalide, jour invalide, objectif inconnu : refusés.
+    for form in ["amount=0&day=6", "amount=2&day=9", "amount=2&day=6&target=42", "amount=500&day=6"] {
+        let (_, h, _) = send(&r, post("/plans", "", form)).await;
+        assert_eq!(location(&h), "/objectifs?m=montant", "{form}");
+    }
+    // Arrêter le plan.
+    let (_, h, _) = send(&r, post("/plans/1/arreter", "", "")).await;
+    assert_eq!(location(&h), "/objectifs?m=planstop");
+    assert!(db::plans(&st.conn()).unwrap().is_empty());
+}

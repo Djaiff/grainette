@@ -218,7 +218,33 @@ async fn goals_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
     let s = refresh(&mut conn, today)?;
-    html(views::goals_page(&db::goals(&conn)?, db::pot(&conn, db::Pot::Epargner)?, &s, msg(&q)))
+    html(views::goals_page(&db::goals(&conn)?, &db::plans(&conn)?, db::pot(&conn, db::Pot::Epargner)?, &s, msg(&q)))
+}
+
+#[derive(Deserialize)]
+struct NewPlan {
+    amount: String,
+    day: u32,
+    #[serde(default)]
+    target: String,
+}
+
+async fn plan_create(State(st): State<Shared>, Form(f): Form<NewPlan>) -> Page {
+    let Some(amount) = views::parse_euros(&f.amount).filter(|a| *a <= 10_000) else { return to("/objectifs", "montant") };
+    let goal = f.target.parse::<i64>().ok();
+    let today = st.today();
+    let mut conn = st.conn();
+    if db::add_plan(&conn, today, amount, f.day, goal)?.is_none() {
+        return to("/objectifs", "montant");
+    }
+    // Le virement du jour, si c'est le jour choisi.
+    db::catch_up(&mut conn, today)?;
+    to("/objectifs", "plan")
+}
+
+async fn plan_stop(State(st): State<Shared>, Path(id): Path<i64>) -> Page {
+    db::stop_plan(&st.conn(), id, st.today())?;
+    to("/objectifs", "planstop")
 }
 
 #[derive(Deserialize)]
@@ -402,8 +428,15 @@ async fn future_page(State(st): State<Shared>, Query(q): Query<FutureQuery>) -> 
     let s = db::settings(&conn, st.today())?;
     // Point de départ : son épargne actuelle, pot Épargner et objectifs en cours.
     let start = db::pots(&conn)?[2] + db::goals(&conn)?.iter().filter(|g| g.done_at.is_none()).map(|g| g.saved).sum::<i64>();
-    // Par défaut : la part Épargner de son argent de poche, sinon 2 €.
-    let usual = if s.allowance > 0 { s.allowance * s.split[1] / 100 } else { 200 };
+    // Par défaut : ses plans d'épargne, sinon la part Épargner de son argent de poche, sinon 2 €.
+    let planned = db::weekly_plans(&db::plans(&conn)?, None);
+    let usual = if planned > 0 {
+        planned
+    } else if s.allowance > 0 {
+        s.allowance * s.split[1] / 100
+    } else {
+        200
+    };
     // Curseurs : 0 à 10 € par pas de 0,50 € ; 1 à 36 mois.
     let step = |v: i64| (v.clamp(0, 1000) + 25) / 50 * 50;
     let weekly = q.semaine.and_then(|v| v.parse::<i64>().ok()).map(step).unwrap_or_else(|| step(usual));
@@ -625,6 +658,8 @@ fn app(state: Shared) -> Router {
         .route("/lecons/{n}", get(lesson_page).post(lesson_answer))
         .route("/historique", get(history))
         .route("/futur", get(future_page))
+        .route("/plans", post(plan_create))
+        .route("/plans/{id}/arreter", post(plan_stop))
         .route("/investir", get(invest_page))
         .route("/investir/projets/{slot}", post(project_bet))
         .route("/investir/fusees/{k}/{action}", post(rocket_trade))

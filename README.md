@@ -15,6 +15,10 @@ petites leçons chaque jour avec un quiz.
   fleurit quand l'objectif est atteint. Le pot Épargner et les objectifs rapportent des
   **intérêts** : par défaut le taux de dépôt de la BCE net de la flat tax (2,75 % − 31,4 %
   = 1,89 % par an en décembre 2026), un douzième versé le 1er de chaque mois.
+- **Plans d'épargne** : chaque semaine, le jour choisi, un montant passe tout seul vers
+  le pot Épargner ou un objectif (pris dans « à ranger », puis dans Dépenser ; semaine
+  manquée s'il n'y a pas assez). Elle les crée et les arrête depuis Objectifs ; les
+  semaines restantes et la machine à futur en tiennent compte.
 - **Machine à futur** : part de son épargne actuelle (pot Épargner et objectifs) et montre,
   mois après mois jusqu'à 3 ans, ce qu'elle aura en ajoutant X € par semaine (ou rien), avec
   la part offerte par les intérêts (barres bleu / doré).
