@@ -489,7 +489,7 @@ pub const LESSONS: &[Lesson] = &[
             ),
             q(
                 "Si tu retires tes intérêts chaque mois pour les dépenser…",
-                &["Ton épargne grossit plus vite", "Tu perds ton épargne", "Ton épargne grossit moins : plus d'intérêts sur les intérêts", "Rien ne change"],
+                &["Ton épargne grossit plus vite", "Tu perds ton épargne", "Ton épargne grossit moins vite : ces intérêts ne rapportent plus rien", "Rien ne change"],
                 2,
                 "Sans les intérêts laissés dedans, il n'y a plus d'effet boule de neige.",
             ),
