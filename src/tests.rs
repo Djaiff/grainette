@@ -247,7 +247,11 @@ async fn investing_in_a_weekly_project() {
     let (_, _, page) = send(&r, get("/investir", "")).await;
     assert!(page.contains("Les projets de la semaine") && page.contains("Notre projet"));
     assert!(page.contains("Une estimation n'est pas une promesse"));
-    assert_eq!(page.matches("action=\"/investir/projets/").count(), 3);
+    assert_eq!(page.matches("action=\"/investir/projets/").count(), 4);
+    assert!(page.contains("Très prudent") && page.contains("Ta mise est protégée"));
+    assert!(page.contains("Cette semaine, mise au moins 1 €"), "mise obligatoire par défaut");
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(home.contains("Miser au moins 1 € sur un projet"));
 
     let (_, h, _) = send(&r, post("/investir/projets/0", "", "amount=20")).await;
     assert_eq!(location(&h), "/investir?m=trop");
@@ -259,7 +263,17 @@ async fn investing_in_a_weekly_project() {
     assert_eq!(st_code, StatusCode::BAD_REQUEST);
     assert_eq!(db::wallet(&st.conn()).unwrap(), 600);
     let (_, _, page) = send(&r, get("/investir", "")).await;
-    assert!(page.contains("Tu as misé <b>4 €</b>"));
+    assert!(page.contains("Tu as misé <b>4 €</b>") && !page.contains("Cette semaine, mise au moins"));
+    let (_, _, home) = send(&r, get("/", "")).await;
+    assert!(!home.contains("Miser au moins"));
+
+    // Le parent règle le minimum à 2,50 €, puis le retire.
+    send(&r, post("/parent/investir", "", "on=1&bet_min=2,50")).await;
+    assert_eq!(db::settings(&st.conn(), st.today()).unwrap().bet_min, 250);
+    let (_, h, _) = send(&r, post("/parent/investir", "", "on=1&bet_min=abc")).await;
+    assert_eq!(location(&h), "/parent?m=montant");
+    send(&r, post("/parent/investir", "", "on=1&bet_min=0")).await;
+    assert_eq!(db::settings(&st.conn(), st.today()).unwrap().bet_min, 0);
 
     // Le parent ferme l'onglet : plus de mise possible.
     send(&r, post("/parent/investir", "", "")).await;

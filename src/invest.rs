@@ -49,8 +49,8 @@ fn offer_card(o: &Offer, bet: Option<&Bet>, savings: i64) -> String {
     <label for="stake{slot}">Combien veux-tu miser ? (tu as {savings})</label>
     <input id="stake{slot}" name="amount" inputmode="decimal" required placeholder="2" data-gain="{gain}" data-loss="{loss}" data-max="{max}">
     <p class="neg small" data-over hidden>C'est plus que ce que tu as.</p>
-    <p class="preview" aria-live="polite" hidden>Si ça marche, environ <b class="pos" data-win></b>.<br>Si ça rate, jusqu'à <b class="neg" data-lose></b>.</p>
-    <p class="warning">⚠️ Les chances sont de {chance} sur 10. {warning}</p>
+    <p class="preview" aria-live="polite" hidden>Si ça marche, environ <b class="pos" data-win></b>.<br>{if_fail}</p>
+    <p class="warning">{warning}</p>
     <button class="btn btn-primary btn-big" type="submit">Je mise</button>
   </form>
 </details>"#,
@@ -59,8 +59,16 @@ fn offer_card(o: &Offer, bet: Option<&Bet>, savings: i64) -> String {
             gain = o.gain,
             loss = o.loss,
             max = savings,
-            chance = tenths(o.chance),
-            warning = WARNING,
+            if_fail = if o.loss == 0 {
+                "Si ça rate, tu récupères toute ta mise.".to_string()
+            } else {
+                "Si ça rate, jusqu'à <b class=\"neg\" data-lose></b>.".to_string()
+            },
+            warning = if o.loss == 0 {
+                format!("🛡️ Les chances sont de {} sur 10. Ta mise est protégée : au pire, tu la récupères sans gain.", tenths(o.chance))
+            } else {
+                format!("⚠️ Les chances sont de {} sur 10. {WARNING}", tenths(o.chance))
+            },
         ),
     };
     format!(
@@ -69,7 +77,7 @@ fn offer_card(o: &Offer, bet: Option<&Bet>, savings: i64) -> String {
   <p><b>Notre projet :</b> {pitch}.</p>
   <dl class="facts">
     <div><dt>Gain estimé</dt><dd class="pos">+{gain} %</dd></div>
-    <div><dt>Perte possible</dt><dd class="neg">jusqu'à −{loss} %</dd></div>
+    <div><dt>Perte possible</dt>{loss}</div>
     <div><dt>Chances de réussite</dt><dd>{chance} sur 10 {dots}</dd></div>
     <div><dt>Résultat</dt><dd>dans {weeks}, le {day}</dd></div>
   </dl>
@@ -80,7 +88,7 @@ fn offer_card(o: &Offer, bet: Option<&Bet>, savings: i64) -> String {
         badge = risk_badge(o.risk),
         pitch = esc(o.pitch()),
         gain = o.gain,
-        loss = o.loss,
+        loss = if o.loss == 0 { "<dd class=\"pos\">aucune</dd>".to_string() } else { format!("<dd class=\"neg\">jusqu'à −{} %</dd>", o.loss) },
         chance = tenths(o.chance),
         dots = chance_dots(o.chance),
         weeks = weeks(p.weeks),
@@ -159,6 +167,19 @@ pub struct Invest<'a> {
     pub results: &'a [Bet],
     pub rockets: String,
     pub msg: Option<&'a str>,
+    /// Mise obligatoire chaque semaine, en centimes (0 : pas obligatoire).
+    pub bet_min: i64,
+}
+
+/// Rappel de la mise obligatoire, tant qu'aucune mise n'est faite cette semaine.
+pub fn bet_reminder(bet_min: i64, none_yet: bool) -> String {
+    if bet_min <= 0 || !none_yet {
+        return String::new();
+    }
+    format!(
+        r#"<p class="must">📣 <b>Cette semaine, mise au moins {min} sur un projet.</b> Tu choisis lequel ! Le très prudent ne peut pas te faire perdre d'argent. Si tu n'as rien misé dimanche soir, Grainette misera {min} pour toi sur le projet très prudent.</p>"#,
+        min = euros(bet_min)
+    )
 }
 
 pub fn page(v: Invest) -> String {
@@ -166,9 +187,11 @@ pub fn page(v: Invest) -> String {
         let body = "<h1>Investir</h1><section class=\"card\"><p>Cet espace est fermé pour l'instant. Demande à ton parent de l'ouvrir.</p></section>";
         return layout("Investir", "Investir", body);
     }
-    let cards: String = v
-        .offers
-        .iter()
+    // Du moins risqué au plus risqué.
+    let mut offers: Vec<&Offer> = v.offers.iter().collect();
+    offers.sort_by_key(|o| o.risk);
+    let cards: String = offers
+        .into_iter()
         .map(|o| offer_card(o, v.this_week.iter().find(|b| b.offer.slot == o.slot), v.savings))
         .collect();
     let monday = projects::monday(projects::week_of(v.today));
@@ -176,9 +199,10 @@ pub fn page(v: Invest) -> String {
         r#"{notice}
 <h1>Investir</h1>
 <p class="muted">Argent fictif : c'est pour apprendre. Investir, c'est prendre un risque : plus on peut gagner, plus on peut perdre.</p>
-<section>
+<section class="projects">
   <h2>Les projets de la semaine</h2>
-  <p class="muted small">Chaque lundi, trois entreprises inventées te présentent un projet. Semaine du {monday}. Une mise par projet, avec l'argent de ton pot Épargner. L'argent est bloqué jusqu'au résultat.</p>
+  <p class="muted small">Chaque lundi, quatre entreprises inventées te présentent un projet, du très prudent (tu ne peux pas perdre) à l'audacieux. Semaine du {monday}. Une mise par projet, avec l'argent de ton pot Épargner. L'argent est bloqué jusqu'au résultat.</p>
+  {must}
   {cards}
 </section>
 <section class="card">
@@ -192,6 +216,7 @@ pub fn page(v: Invest) -> String {
 {rockets}"#,
         notice = notice(v.msg),
         monday = fr_date(&monday.to_string()),
+        must = bet_reminder(v.bet_min, v.this_week.is_empty()),
         running = running_list(v.running),
         results = results_list(v.results),
         rockets = v.rockets,

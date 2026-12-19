@@ -1,5 +1,7 @@
-//! Investir, partie A : chaque lundi, trois entreprises inventées présentent un projet
-//! (une prudente, une équilibrée, une audacieuse). L'enfant peut miser une fois par projet,
+//! Investir, partie A : chaque lundi, quatre entreprises inventées présentent un projet
+//! (une très prudente sans perte possible, une prudente, une équilibrée, une audacieuse).
+//! Le parent peut rendre une mise obligatoire chaque semaine : sans mise le dimanche soir,
+//! le minimum est placé sur le projet très prudent, qui ne peut pas faire perdre d'argent. L'enfant peut miser une fois par projet,
 //! avec l'argent de sa tirelire ; l'argent est bloqué jusqu'au résultat (1, 2 ou 3 semaines).
 //! Tout est calculé côté serveur, de façon déterministe (graine de l'installation, numéro de
 //! semaine, emplacement) : impossible de rejouer un tirage. Argent fictif uniquement.
@@ -31,7 +33,7 @@ pub const COMPANIES: &[(&str, &str, &str, &str)] = &[
 
 pub const ICONS: &[&str] = &["🍦", "🤖", "🧦", "🚌", "🐴", "🍎", "🛴", "🥬", "🫧", "☀️", "⛸️", "🐱", "🚁", "🫙", "🏎️", "🥞"];
 
-/// Profil de risque : 1 prudent, 2 équilibré, 3 audacieux.
+/// Profil de risque : 0 très prudent (sans perte), 1 prudent, 2 équilibré, 3 audacieux.
 pub struct Profile {
     pub risk: i64,
     pub label: &'static str,
@@ -45,7 +47,9 @@ pub struct Profile {
     pub lesson_loss: &'static str,
 }
 
-pub const PROFILES: [Profile; 3] = [
+/// Rangés par emplacement : les trois premiers gardent leur place d'avant (projets déjà misés),
+/// le très prudent occupe l'emplacement 3. L'affichage les trie par risque.
+pub const PROFILES: [Profile; 4] = [
     Profile {
         risk: 1,
         label: "Prudent",
@@ -79,10 +83,24 @@ pub const PROFILES: [Profile; 3] = [
         lesson_win: "Un pari audacieux qui a payé ! Mais il ratera souvent : ne mise jamais plus que ce que tu acceptes de perdre.",
         lesson_loss: "Les projets audacieux ratent plus souvent qu'ils ne réussissent. C'est le prix des gros gains possibles : ce n'est pas une raison pour miser plus gros la prochaine fois.",
     },
+    Profile {
+        risk: 0,
+        label: "Très prudent",
+        gain_min: 1,
+        gain_max: 3,
+        loss: 0,
+        chance: 900,
+        weeks: 1,
+        lesson_win: "Un tout petit gain, sans aucun risque de perte. Moins de risque, c'est aussi moins de gain.",
+        lesson_loss: "Le projet n'a rien rapporté, mais ta mise était protégée : tu récupères tout. Pas de gain, pas de perte.",
+    },
 ];
 
+/// Emplacement du projet très prudent (celui de la mise automatique).
+pub const SAFE_SLOT: i64 = 3;
+
 pub fn profile(risk: i64) -> &'static Profile {
-    &PROFILES[(risk.clamp(1, 3) - 1) as usize]
+    PROFILES.iter().find(|p| p.risk == risk).unwrap_or(&PROFILES[0])
 }
 
 /// Projet proposé une semaine donnée.
@@ -125,12 +143,12 @@ pub fn monday(week: i64) -> NaiveDate {
     epoch() + Duration::days(week * 7)
 }
 
-/// Les trois projets d'une semaine, toujours les mêmes pour une graine et une semaine.
-pub fn offers(seed: u64, week: i64) -> [Offer; 3] {
+/// Les quatre projets d'une semaine, toujours les mêmes pour une graine et une semaine.
+pub fn offers(seed: u64, week: i64) -> [Offer; 4] {
     let w = week as u64;
-    // Trois entreprises différentes.
-    let mut picked: Vec<usize> = Vec::with_capacity(3);
-    for slot in 0..3u64 {
+    // Quatre entreprises différentes.
+    let mut picked: Vec<usize> = Vec::with_capacity(4);
+    for slot in 0..4u64 {
         let mut i = (rng::hash(&[seed, 1, w, slot]) % COMPANIES.len() as u64) as usize;
         while picked.contains(&i) {
             i = (i + 1) % COMPANIES.len();
@@ -290,6 +308,35 @@ pub fn place(conn: &mut Connection, seed: u64, today: NaiveDate, slot: i64, amou
     Ok(Ok(()))
 }
 
+/// Mise obligatoire : pour chaque semaine terminée depuis `from_week` sans aucune mise,
+/// place `min` (ou ce qu'il reste dans Épargner, si c'est moins) sur le projet très prudent,
+/// le dimanche de cette semaine. Renvoie le nombre de mises placées.
+pub fn enforce(conn: &mut Connection, seed: u64, today: NaiveDate, from_week: i64, min: i64) -> Result<usize> {
+    let current = week_of(today);
+    let mut placed = 0;
+    // Au plus 8 semaines en arrière, si l'app n'a pas été ouverte depuis longtemps.
+    for week in from_week.max(current - 8)..current {
+        let tx = conn.transaction()?;
+        let any: bool = tx.prepare("SELECT 1 FROM bets WHERE week = ?1")?.exists([week])?;
+        let amount = min.min(crate::db::pot(&tx, crate::db::Pot::Epargner)?);
+        if !any && amount > 0 {
+            let o = &offers(seed, week)[SAFE_SLOT as usize];
+            let sunday = monday(week) + Duration::days(6);
+            tx.execute(
+                &format!("INSERT INTO bets ({COLS}) VALUES (NULL, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, NULL)"),
+                params![week, o.slot, o.company as i64, o.risk, o.gain, o.loss, o.chance, sunday.to_string(), o.matures.to_string(), amount],
+            )?;
+            tx.execute(
+                "INSERT INTO moves (day, kind, amount, label, by) VALUES (?1, 'mise', ?2, ?3, 'auto')",
+                params![sunday.to_string(), amount, format!("Mise obligatoire sur {} (placée automatiquement)", o.name())],
+            )?;
+            placed += 1;
+        }
+        tx.commit()?;
+    }
+    Ok(placed)
+}
+
 /// Règle les mises arrivées à échéance (une seule fois chacune). Renvoie le nombre réglé.
 pub fn settle(conn: &mut Connection, seed: u64, today: NaiveDate) -> Result<usize> {
     let tx = conn.transaction()?;
@@ -333,7 +380,10 @@ mod tests {
         for week in 0..200 {
             let a = offers(42, week);
             assert_eq!(a, offers(42, week));
-            assert!(a[0].company != a[1].company && a[1].company != a[2].company && a[0].company != a[2].company);
+            let mut companies: Vec<usize> = a.iter().map(|o| o.company).collect();
+            companies.sort();
+            companies.dedup();
+            assert_eq!(companies.len(), 4, "quatre entreprises différentes");
             for (o, p) in a.iter().zip(PROFILES.iter()) {
                 assert!((p.gain_min..=p.gain_max).contains(&o.gain));
                 assert!((p.chance - 50..=p.chance + 50).contains(&o.chance));
@@ -347,7 +397,7 @@ mod tests {
 
     #[test]
     fn outcomes_match_the_announced_odds_and_bounds() {
-        let mut wins = [0u32; 3];
+        let mut wins = [0u32; 4];
         let n = 4000;
         for seed in 0..n {
             for o in offers(seed, 5) {
@@ -368,6 +418,40 @@ mod tests {
             let rate = wins[k] as f64 / n as f64;
             assert!((rate - p.chance as f64 / 1000.0).abs() < 0.04, "{} : {rate}", p.label);
         }
+    }
+
+    #[test]
+    fn the_safe_project_never_loses() {
+        for seed in 0..2000 {
+            let o = &offers(seed, 9)[SAFE_SLOT as usize];
+            assert_eq!((o.risk, o.loss), (0, 0));
+            let (_, back) = outcome(seed, o, 500);
+            assert!(back >= 500, "jamais moins que la mise");
+        }
+    }
+
+    #[test]
+    fn a_missed_week_gets_the_minimum_on_the_safe_project() {
+        let mut c = db::open(":memory:").unwrap();
+        db::add_move(&c, d("2027-01-04"), "cadeau", 250, "", None, "parent").unwrap();
+        db::sort(&mut c, d("2027-01-04"), [0, 250, 0]).unwrap();
+        let w = week_of(d("2027-01-04"));
+        // Semaine en cours : rien n'est forcé.
+        assert_eq!(enforce(&mut c, 7, d("2027-01-08"), w, 100).unwrap(), 0);
+        // Lundi suivant : la semaine passée sans mise reçoit 1 € sur le très prudent, datée du dimanche.
+        assert_eq!(enforce(&mut c, 7, d("2027-01-11"), w, 100).unwrap(), 1);
+        let b = &bets_of_week(&c, w).unwrap()[0];
+        assert_eq!((b.offer.slot, b.offer.risk, b.amount, b.day.as_str()), (SAFE_SLOT, 0, 100, "2027-01-10"));
+        assert_eq!(db::pot(&c, db::Pot::Epargner).unwrap(), 150);
+        assert_eq!(enforce(&mut c, 7, d("2027-01-11"), w, 100).unwrap(), 0, "une seule fois");
+        // Une semaine où elle a misé elle-même : rien de plus.
+        assert_eq!(place(&mut c, 7, d("2027-01-12"), 2, 50).unwrap(), Ok(()));
+        assert_eq!(enforce(&mut c, 7, d("2027-01-18"), w + 1, 100).unwrap(), 0);
+        // Pas assez dans Épargner : on mise ce qu'il reste ; pot vide : rien.
+        assert_eq!(enforce(&mut c, 7, d("2027-01-25"), w + 2, 500).unwrap(), 1);
+        assert_eq!(bets_of_week(&c, w + 2).unwrap()[0].amount, 100);
+        assert_eq!(enforce(&mut c, 7, d("2027-02-01"), w + 3, 100).unwrap(), 0);
+        assert!(db::pot(&c, db::Pot::Epargner).unwrap() >= 0);
     }
 
     #[test]

@@ -36,7 +36,8 @@
     var gain = Math.round(c * Number(input.dataset.gain) / 100);
     var loss = Math.round(c * Number(input.dataset.loss) / 100);
     form.querySelector("[data-win]").textContent = "+" + euros(gain);
-    form.querySelector("[data-lose]").textContent = "−" + euros(loss);
+    var lose = form.querySelector("[data-lose]");
+    if (lose) lose.textContent = "−" + euros(loss);
     box.hidden = false;
     var over = form.querySelector("[data-over]");
     if (over) over.hidden = !(c > Number(input.dataset.max));
