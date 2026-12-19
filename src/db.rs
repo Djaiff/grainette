@@ -106,7 +106,10 @@ pub struct Settings {
     /// Onglet Investir activé par le parent.
     pub invest_on: bool,
     /// Répartition conseillée de l'argent reçu, en % : Dépenser, Épargner, Partager.
+    /// Pot Partager fermé : sa part est comptée dans Épargner et vaut 0.
     pub split: [i64; 3],
+    /// Pot Partager ouvert (réglage parent, fermé par défaut).
+    pub share_on: bool,
 }
 
 fn get(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -158,7 +161,9 @@ pub fn settings(conn: &Connection, today: NaiveDate) -> Result<Settings> {
         },
         invest_on: num("invest_on", 1)? != 0,
         split: [num("split_depenser", 50)?, num("split_epargner", 40)?, num("split_partager", 10)?],
+        share_on: num("share_on", 0)? != 0,
     };
+    let s = if s.share_on { s } else { Settings { split: [s.split[0], s.split[1] + s.split[2], 0], ..s } };
     if get(conn, "allowance_paid_until")?.is_none() {
         set(conn, "allowance_paid_until", &s.allowance_paid_until.to_string())?;
     }
@@ -180,6 +185,29 @@ pub fn save_split(conn: &Connection, split: [i64; 3]) -> Result<()> {
     set(conn, "split_depenser", &split[0].to_string())?;
     set(conn, "split_epargner", &split[1].to_string())?;
     set(conn, "split_partager", &split[2].to_string())
+}
+
+pub fn save_share_on(conn: &Connection, on: bool) -> Result<()> {
+    set(conn, "share_on", if on { "1" } else { "0" })
+}
+
+/// Pot Partager fermé : ce qu'il contient passe dans Épargner. Renvoie le montant déplacé.
+pub fn empty_share_pot(conn: &mut Connection, today: NaiveDate) -> Result<i64> {
+    let tx = conn.transaction()?;
+    let left = pot(&tx, Pot::Partager)?;
+    if left > 0 {
+        let day = today.to_string();
+        tx.execute(
+            "INSERT INTO moves (day, kind, amount, label, pot) VALUES (?1, 'tri', ?2, 'Pot Partager fermé', 'partager')",
+            params![day, -left],
+        )?;
+        tx.execute(
+            "INSERT INTO moves (day, kind, amount, label, pot) VALUES (?1, 'tri', ?2, 'Venu du pot Partager', 'epargner')",
+            params![day, left],
+        )?;
+    }
+    tx.commit()?;
+    Ok(left.max(0))
 }
 
 pub fn save_invest_on(conn: &Connection, on: bool) -> Result<()> {
@@ -627,7 +655,10 @@ mod tests {
     fn pots_sort_spend_and_never_go_negative() {
         let mut c = open(":memory:").unwrap();
         let s = settings(&c, d("2027-01-04")).unwrap();
-        assert_eq!(s.split, [50, 40, 10]);
+        assert!(!s.share_on, "pot Partager fermé par défaut");
+        assert_eq!(s.split, [50, 50, 0], "sa part va dans Épargner");
+        save_share_on(&c, true).unwrap();
+        assert_eq!(settings(&c, d("2027-01-04")).unwrap().split, [50, 40, 10]);
         add_move(&c, d("2027-01-04"), "cadeau", 1000, "Mamie", None, "parent").unwrap();
         assert_eq!(pots(&c).unwrap(), [1000, 0, 0, 0]);
         assert!(!sort(&mut c, d("2027-01-04"), [600, 400, 100]).unwrap(), "plus que ce qu'il y a");

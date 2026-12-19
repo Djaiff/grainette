@@ -88,6 +88,9 @@ fn msg(q: &Msg) -> Option<&str> {
 fn refresh(conn: &mut Connection, today: NaiveDate) -> rusqlite::Result<db::Settings> {
     db::catch_up(conn, today)?;
     let s = db::settings(conn, today)?;
+    if !s.share_on {
+        db::empty_share_pot(conn, today)?;
+    }
     projects::settle(conn, s.seed, today)?;
     Ok(s)
 }
@@ -124,7 +127,10 @@ async fn home(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
 }
 
 async fn spend_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
-    html(views::spend_page(db::pots(&st.conn())?, msg(&q)))
+    let today = st.today();
+    let mut conn = st.conn();
+    let s = refresh(&mut conn, today)?;
+    html(views::spend_page(db::pots(&conn)?, s.share_on, msg(&q)))
 }
 
 #[derive(Deserialize)]
@@ -144,8 +150,9 @@ fn clean(s: &str, max: usize) -> String {
 
 async fn spend(State(st): State<Shared>, Form(f): Form<SpendForm>) -> Page {
     let Some(amount) = views::parse_euros(&f.amount) else { return to("/depense", "montant") };
+    let share_on = db::settings(&st.conn(), st.today())?.share_on;
     let pot = match db::Pot::parse(&f.pot) {
-        Some(p @ (db::Pot::Depenser | db::Pot::Partager)) => p,
+        Some(db::Pot::Partager) if share_on => db::Pot::Partager,
         _ => db::Pot::Depenser,
     };
     let Some(tag) = ["besoin", "envie"].into_iter().find(|t| *t == f.tag) else { return to("/depense", "tag") };
@@ -161,7 +168,7 @@ async fn sort_page(State(st): State<Shared>, Query(q): Query<Msg>) -> Page {
     let today = st.today();
     let mut conn = st.conn();
     let s = refresh(&mut conn, today)?;
-    html(views::sort_page(db::pot(&conn, db::Pot::ARanger)?, s.split, msg(&q)))
+    html(views::sort_page(db::pot(&conn, db::Pot::ARanger)?, s.split, s.share_on, msg(&q)))
 }
 
 #[derive(Deserialize)]
@@ -184,8 +191,9 @@ fn opt_euros(s: &str) -> Option<i64> {
 
 async fn sort(State(st): State<Shared>, Form(f): Form<SortForm>) -> Page {
     let mut conn = st.conn();
+    let share_on = db::settings(&conn, st.today())?.share_on;
     let available = db::pot(&conn, db::Pot::ARanger)?;
-    let amounts = match f.all.as_str() {
+    let mut amounts = match f.all.as_str() {
         "depenser" => [available, 0, 0],
         "epargner" => [0, available, 0],
         _ => match (opt_euros(&f.depenser), opt_euros(&f.epargner), opt_euros(&f.partager)) {
@@ -193,6 +201,9 @@ async fn sort(State(st): State<Shared>, Form(f): Form<SortForm>) -> Page {
             _ => return to("/ranger", "montant"),
         },
     };
+    if !share_on {
+        amounts[2] = 0;
+    }
     if amounts.iter().sum::<i64>() > available {
         return to("/ranger", "trop");
     }
@@ -491,7 +502,19 @@ async fn parent_invest(State(st): State<Shared>, Form(f): Form<Toggle>) -> Page 
 struct SplitForm {
     depenser: i64,
     epargner: i64,
+    #[serde(default)]
     partager: i64,
+}
+
+async fn parent_share(State(st): State<Shared>, Form(f): Form<Toggle>) -> Page {
+    let today = st.today();
+    let mut conn = st.conn();
+    db::settings(&conn, today)?;
+    db::save_share_on(&conn, f.on.is_some())?;
+    if f.on.is_none() {
+        db::empty_share_pot(&mut conn, today)?;
+    }
+    to("/parent", "reglages")
 }
 
 async fn parent_split(State(st): State<Shared>, Form(f): Form<SplitForm>) -> Page {
@@ -563,6 +586,7 @@ fn app(state: Shared) -> Router {
         .route("/investir/projets/{slot}", post(project_bet))
         .route("/investir/fusees/{k}/{action}", post(rocket_trade))
         .route("/parent/investir", post(parent_invest))
+        .route("/parent/partager", post(parent_share))
         .route("/parent/repartition", post(parent_split))
         .route("/parent", get(parent_page))
         .route("/parent/login", get(auth::parent_login_page).post(auth::parent_login))

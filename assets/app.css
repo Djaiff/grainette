@@ -199,6 +199,7 @@ label.check input { width: 1.3rem; height: 1.3rem; min-height: 0; accent-color: 
 
 /* Pots */
 .pots { display: grid; grid-template-columns: repeat(3, 1fr); gap: .45rem; margin: .2rem 0 .7rem; }
+.pots.two { grid-template-columns: repeat(2, 1fr); }
 .pot { background: var(--soft); border-radius: 16px; padding: .5rem .3rem; display: flex; flex-direction: column; align-items: center; }
 .pot span { font-size: 1.4rem; line-height: 1.2; }
 .pot b { font-variant-numeric: tabular-nums; }

@@ -6,9 +6,10 @@ petites leçons chaque jour avec un quiz.
 
 ## Ce que fait l'enfant
 
-- **Trois pots** : l'argent reçu arrive « à ranger » ; elle le répartit entre Dépenser,
-  Épargner et Partager (répartition conseillée par le parent, modifiable, aperçu en
-  direct), ou met tout dans un seul pot. Chaque dépense est notée « besoin » ou « envie ».
+- **Pots** : l'argent reçu arrive « à ranger » ; elle le répartit entre Dépenser et
+  Épargner (répartition conseillée par le parent, modifiable, aperçu en direct), ou met
+  tout dans un seul pot. Le parent peut ouvrir un troisième pot, Partager (cadeaux, dons) ;
+  il est fermé par défaut. Chaque dépense est notée « besoin » ou « envie ».
 - **Objectifs** : choisit ce qu'elle veut (un vélo, un livre…), y met de l'argent du pot
   Épargner, voit la jauge monter et le nombre de semaines restantes. Sa plante grandit et
   fleurit quand l'objectif est atteint. Le pot Épargner et les objectifs rapportent des
@@ -38,7 +39,7 @@ petites leçons chaque jour avec un quiz.
 - Régler le prénom, l'argent de poche hebdomadaire (versé automatiquement le jour choisi),
   le taux d'intérêt mensuel (versé le 1er du mois) et la répartition conseillée entre les
   pots (50 / 40 / 10 par défaut).
-- Ouvrir ou fermer l'onglet Investir. Les gains et les pertes comptent dans sa tirelire :
+- Ouvrir ou fermer le pot Partager (fermé : son contenu passe dans Épargner) et l'onglet Investir. Les gains et les pertes comptent dans sa tirelire :
   si elle gagne, au parent d'honorer la différence en vrai argent.
 - Choisir combien de leçons se débloquent chaque jour (1 à 15, 3 par défaut), débloquer la leçon suivante sans attendre, annuler un mouvement saisi par erreur (refusé
   s'il ferait passer un pot sous zéro).
