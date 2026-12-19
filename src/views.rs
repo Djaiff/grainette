@@ -3,7 +3,7 @@
 
 use chrono::Datelike;
 
-use crate::db::{Goal, Move, Pot, Settings};
+use crate::db::{Goal, Move, Plan, Pot, Settings};
 use crate::lessons::{Lesson, LESSONS};
 use crate::plant;
 
@@ -126,6 +126,8 @@ pub fn notice(msg: Option<&str>) -> String {
         Some("tag") => "Dis-nous si c'était un besoin ou une envie.",
         Some("parjour") => "Choisis un nombre de leçons par jour entre 1 et 15.",
         Some("cent") => "La répartition doit faire 100 % en tout.",
+        Some("plan") => "Plan d'épargne en place ! Il travaille pour toi chaque semaine. 📅",
+        Some("planstop") => "Plan d'épargne arrêté.",
         Some("impossible") => "Impossible d'annuler : un pot ou un objectif passerait sous zéro.",
         Some("investi") => "C'est investi ! Ça peut monter ou descendre : patience.",
         Some("recupere") => "L'argent est revenu dans ton pot Épargner.",
@@ -202,10 +204,14 @@ fn bar(p: f64) -> String {
 }
 
 /// « encore 4 semaines » d'après l'argent de poche, si on peut le dire.
-fn weeks_left(g: &Goal, s: &Settings) -> String {
+fn weeks_left(g: &Goal, s: &Settings, plans: &[Plan]) -> String {
     let left = g.target - g.saved;
+    let planned = crate::db::weekly_plans(plans, Some(g.id));
     if left <= 0 {
         "C'est bon, tu as tout ! 🎉".into()
+    } else if planned > 0 {
+        let w = (left + planned - 1) / planned;
+        format!("Encore {} · environ {w} semaine{} avec ton plan d'épargne", euros(left), if w > 1 { "s" } else { "" })
     } else if s.allowance > 0 {
         let w = (left + s.allowance - 1) / s.allowance;
         format!("Encore {} · environ {w} semaine{} d'argent de poche", euros(left), if w > 1 { "s" } else { "" })
@@ -441,6 +447,67 @@ pub fn sort_page(available: i64, split: [i64; 3], share_on: bool, msg: Option<&s
     layout("Ranger", "Accueil", &body)
 }
 
+/// Plans d'épargne : la liste, et le formulaire pour en créer un.
+fn plans_section(goals: &[Goal], plans: &[Plan], s: &Settings) -> String {
+    let list: String = plans
+        .iter()
+        .map(|p| {
+            let to = match &p.goal {
+                Some((icon, name)) => format!("{} {}", esc(icon), esc(name)),
+                None => "🐷 pot Épargner".into(),
+            };
+            let missed = if p.missed > 0 {
+                format!(" · <span class=\"neg\">{} semaine{} sans assez d'argent</span>", p.missed, if p.missed > 1 { "s" } else { "" })
+            } else {
+                String::new()
+            };
+            format!(
+                r#"<li class="plan"><div><b>{amount}</b> chaque {day} → {to}<small class="muted"> · {done} fois déjà{missed}</small></div>
+<form method="post" action="/plans/{id}/arreter"><button class="btn btn-ghost" type="submit">Arrêter</button></form></li>"#,
+                amount = euros(p.amount),
+                day = DAYS[(p.weekday.clamp(1, 7) - 1) as usize],
+                done = p.done,
+                id = p.id,
+            )
+        })
+        .collect();
+    let days: String = DAYS
+        .iter()
+        .enumerate()
+        .map(|(i, d)| {
+            let v = i as u32 + 1;
+            format!("<option value=\"{v}\"{}>{d}</option>", if v == s.allowance_day { " selected" } else { "" })
+        })
+        .collect();
+    let targets: String = std::iter::once("<option value=\"\">🐷 Mon pot Épargner</option>".to_string())
+        .chain(active(goals).map(|g| format!("<option value=\"{}\">{} {}</option>", g.id, esc(&g.icon), esc(&g.name))))
+        .collect();
+    let total = crate::db::weekly_plans(plans, None);
+    let summary = if total > 0 {
+        format!("<p>Tes plans mettent <b>{}</b> de côté chaque semaine, soit environ <b>{}</b> par an.</p>", euros(total), euros(total * 52))
+    } else {
+        "<p class=\"muted\">Un plan d'épargne met de l'argent de côté tout seul, chaque semaine. C'est ce que font les grands avec un virement automatique : on épargne d'abord, on dépense ensuite.</p>".into()
+    };
+    format!(
+        r#"<section class="card" id="plans">
+  <h2>📅 Mes plans d'épargne</h2>
+  {summary}
+  {list}
+  <form method="post" action="/plans" class="form">
+    <label for="pamount">Combien chaque semaine ?</label>
+    <input id="pamount" name="amount" inputmode="decimal" required placeholder="1">
+    <label for="pday">Quel jour ?</label>
+    <select id="pday" name="day">{days}</select>
+    <label for="ptarget">Pour quoi ?</label>
+    <select id="ptarget" name="target">{targets}</select>
+    <button class="btn btn-primary" type="submit">Mettre en place</button>
+  </form>
+  <p class="muted small">L'argent est pris dans « à ranger », puis dans ton pot Dépenser. S'il n'y en a pas assez, rien n'est pris cette semaine-là.</p>
+</section>"#,
+        list = if list.is_empty() { String::new() } else { format!("<ul class=\"plain plans\">{list}</ul>") },
+    )
+}
+
 /// Taux en millionièmes affiché en pour cent, deux décimales au plus : 18 865 -> « 1,89 % ».
 pub fn percent(ppm: i64) -> String {
     let s = format!("{:.2}", ppm as f64 / 10_000.0);
@@ -450,7 +517,7 @@ pub fn percent(ppm: i64) -> String {
 
 // ---------- Objectifs ----------
 
-pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) -> String {
+pub fn goals_page(goals: &[Goal], plans: &[Plan], wallet: i64, s: &Settings, msg: Option<&str>) -> String {
     let mut html = format!(
         "{}<h1>Mes objectifs</h1><p class=\"muted\">🐷 Pot Épargner : <b>{}</b> · intérêts : {} par an sur le pot Épargner et tes objectifs, versés chaque mois</p>",
         notice(msg),
@@ -485,7 +552,7 @@ pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) 
             saved = euros(g.saved),
             target = euros(g.target),
             bar = bar(p),
-            left = weeks_left(g, s),
+            left = weeks_left(g, s, plans),
             interest = if g.interest > 0 { format!("<p class=\"small pos\">🌱 {} gagnés en intérêts</p>", euros(g.interest)) } else { String::new() },
             done = if reached {
                 format!(
@@ -508,6 +575,7 @@ pub fn goals_page(goals: &[Goal], wallet: i64, s: &Settings, msg: Option<&str>) 
             )
         })
         .collect();
+    html.push_str(&plans_section(goals, plans, s));
     html.push_str(&format!(
         r#"<section class="card">
   <h2>Nouvel objectif</h2>

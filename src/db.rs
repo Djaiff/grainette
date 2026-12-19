@@ -28,6 +28,20 @@ pub fn open(path: &str) -> Result<Connection> {
              lesson  INTEGER PRIMARY KEY,
              done_at TEXT    NOT NULL DEFAULT (date('now', 'localtime')),
              correct INTEGER NOT NULL
+         );
+
+         -- Plans d'épargne : chaque semaine, le jour choisi, un montant passe
+         -- de « à ranger » (puis du pot Dépenser) vers le pot Épargner ou un objectif.
+         CREATE TABLE IF NOT EXISTS savings_plans (
+             id         INTEGER PRIMARY KEY,
+             amount     INTEGER NOT NULL CHECK (amount > 0),
+             weekday    INTEGER NOT NULL CHECK (weekday BETWEEN 1 AND 7),
+             goal_id    INTEGER REFERENCES goals (id),
+             created_at TEXT    NOT NULL,
+             paid_until TEXT    NOT NULL,
+             done       INTEGER NOT NULL DEFAULT 0,
+             missed     INTEGER NOT NULL DEFAULT 0,
+             stopped_at TEXT
          );",
     )?;
     migrate_moves(&conn)?;
@@ -294,6 +308,9 @@ pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
     }
     set(&tx, "allowance_paid_until", &today.to_string())?;
 
+    // Plans d'épargne, après l'argent de poche du même jour.
+    n += run_plans(&tx, today)?;
+
     // Intérêts : le 1er de chaque mois, sur l'argent placé dans chaque objectif en cours.
     let mut m = NaiveDate::parse_from_str(&format!("{}-01", s.interest_paid_month), "%Y-%m-%d").unwrap_or(today);
     loop {
@@ -331,6 +348,134 @@ pub fn catch_up(conn: &mut Connection, today: NaiveDate) -> Result<usize> {
     }
     tx.commit()?;
     Ok(n)
+}
+
+// ---------- Plans d'épargne ----------
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub id: i64,
+    pub amount: i64,
+    /// 1 = lundi … 7 = dimanche.
+    pub weekday: u32,
+    /// Objectif visé ; sinon le pot Épargner.
+    pub goal_id: Option<i64>,
+    pub goal: Option<(String, String)>,
+    /// Virements faits, et semaines manquées faute d'argent.
+    pub done: i64,
+    pub missed: i64,
+}
+
+/// Plans en cours.
+pub fn plans(conn: &Connection) -> Result<Vec<Plan>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.id, p.amount, p.weekday, p.goal_id, g.icon, g.name, p.done, p.missed
+         FROM savings_plans p LEFT JOIN goals g ON g.id = p.goal_id
+         WHERE p.stopped_at IS NULL ORDER BY p.id",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        let icon: Option<String> = r.get(4)?;
+        let name: Option<String> = r.get(5)?;
+        Ok(Plan {
+            id: r.get(0)?,
+            amount: r.get(1)?,
+            weekday: r.get::<_, i64>(2)? as u32,
+            goal_id: r.get(3)?,
+            goal: icon.zip(name),
+            done: r.get(6)?,
+            missed: r.get(7)?,
+        })
+    })?;
+    rows.collect()
+}
+
+/// Nouveau plan ; le premier virement a lieu au prochain jour choisi (aujourd'hui compris).
+/// Refusé (None) si l'objectif n'est pas en cours.
+pub fn add_plan(conn: &Connection, today: NaiveDate, amount: i64, weekday: u32, goal_id: Option<i64>) -> Result<Option<i64>> {
+    if amount <= 0 || !(1..=7).contains(&weekday) {
+        return Ok(None);
+    }
+    if let Some(id) = goal_id {
+        if goal(conn, id)?.is_none_or(|g| g.done_at.is_some()) {
+            return Ok(None);
+        }
+    }
+    conn.execute(
+        "INSERT INTO savings_plans (amount, weekday, goal_id, created_at, paid_until) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![amount, weekday, goal_id, today.to_string(), (today - Duration::days(1)).to_string()],
+    )?;
+    Ok(Some(conn.last_insert_rowid()))
+}
+
+pub fn stop_plan(conn: &Connection, id: i64, today: NaiveDate) -> Result<()> {
+    conn.execute("UPDATE savings_plans SET stopped_at = ?2 WHERE id = ?1 AND stopped_at IS NULL", params![id, today.to_string()])?;
+    Ok(())
+}
+
+/// Fait les virements des plans jusqu'à aujourd'hui. L'argent vient d'abord de « à ranger »,
+/// puis du pot Dépenser ; s'il n'y en a pas assez, la semaine est comptée comme manquée.
+/// Un plan vers un objectif terminé ou abandonné s'arrête.
+fn run_plans(tx: &Connection, today: NaiveDate) -> Result<usize> {
+    let rows: Vec<(i64, i64, u32, Option<i64>, String)> = {
+        let mut stmt = tx.prepare("SELECT id, amount, weekday, goal_id, paid_until FROM savings_plans WHERE stopped_at IS NULL ORDER BY id")?;
+        let r = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u32, r.get(3)?, r.get(4)?)))?;
+        r.collect::<Result<_>>()?
+    };
+    let mut n = 0;
+    for (id, amount, weekday, goal_id, paid_until) in rows {
+        let Ok(mut d) = NaiveDate::parse_from_str(&paid_until, "%Y-%m-%d") else { continue };
+        let target = match goal_id {
+            Some(g) => match goal(tx, g)? {
+                Some(goal) if goal.done_at.is_none() => Some(goal),
+                _ => {
+                    stop_plan(tx, id, today)?;
+                    continue;
+                }
+            },
+            None => None,
+        };
+        d += Duration::days(1);
+        while d <= today {
+            if d.weekday().number_from_monday() == weekday {
+                let day = d.to_string();
+                // Disponible ce jour-là et aujourd'hui (des dépenses ont pu suivre).
+                let from_sort = pot_at(tx, Pot::ARanger, &day)?.min(pot(tx, Pot::ARanger)?).max(0).min(amount);
+                let from_spend = pot_at(tx, Pot::Depenser, &day)?.min(pot(tx, Pot::Depenser)?).max(0).min(amount - from_sort);
+                if from_sort + from_spend < amount {
+                    tx.execute("UPDATE savings_plans SET missed = missed + 1 WHERE id = ?1", [id])?;
+                } else {
+                    for (p, a) in [(Pot::ARanger, from_sort), (Pot::Depenser, from_spend)] {
+                        if a > 0 {
+                            tx.execute(
+                                "INSERT INTO moves (day, kind, amount, label, by, pot) VALUES (?1, 'tri', ?2, 'Plan d''épargne', 'auto', ?3)",
+                                params![day, -a, p.key()],
+                            )?;
+                        }
+                    }
+                    tx.execute(
+                        "INSERT INTO moves (day, kind, amount, label, by, pot) VALUES (?1, 'tri', ?2, 'Plan d''épargne', 'auto', 'epargner')",
+                        params![day, amount],
+                    )?;
+                    if let Some(g) = &target {
+                        tx.execute(
+                            "INSERT INTO moves (day, kind, amount, label, goal_id, by, pot) VALUES (?1, 'epargne', ?2, ?3, ?4, 'auto', 'epargner')",
+                            params![day, amount, format!("Plan d'épargne : {} {}", g.icon, g.name), g.id],
+                        )?;
+                    }
+                    tx.execute("UPDATE savings_plans SET done = done + 1 WHERE id = ?1", [id])?;
+                    n += 1;
+                }
+            }
+            d += Duration::days(1);
+        }
+        tx.execute("UPDATE savings_plans SET paid_until = ?2 WHERE id = ?1", params![id, today.to_string()])?;
+    }
+    Ok(n)
+}
+
+/// Total mis de côté chaque semaine par les plans en cours (vers un objectif donné, ou tous).
+pub fn weekly_plans(plans: &[Plan], goal_id: Option<i64>) -> i64 {
+    plans.iter().filter(|p| goal_id.is_none() || p.goal_id == goal_id).map(|p| p.amount).sum()
 }
 
 pub fn month_name(d: NaiveDate) -> &'static str {
@@ -649,6 +794,52 @@ mod tests {
 
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+
+    #[test]
+    fn savings_plans_move_money_every_week() {
+        let mut c = open(":memory:").unwrap();
+        settings(&c, d("2027-01-04")).unwrap();
+        save_rate(&c, false, 0, 0).unwrap(); // sans intérêts, pour des comptes ronds
+        save_settings(&c, "Léa", 500, 6).unwrap(); // 5 € le samedi
+        let velo = add_goal(&c, "Vélo", "🚲", 10_000).unwrap();
+        // Lundi 4 : 2 € le samedi vers le vélo, 1 € le dimanche vers le pot Épargner.
+        add_plan(&c, d("2027-01-04"), 200, 6, Some(velo)).unwrap().unwrap();
+        let pot_plan = add_plan(&c, d("2027-01-04"), 100, 7, None).unwrap().unwrap();
+        assert!(add_plan(&c, d("2027-01-04"), 100, 8, None).unwrap().is_none());
+        assert!(add_plan(&c, d("2027-01-04"), 100, 6, Some(999)).unwrap().is_none());
+
+        // Samedi 9 : 5 € arrivent, 2 € partent vers le vélo ; dimanche 10 : 1 € vers Épargner.
+        catch_up(&mut c, d("2027-01-10")).unwrap();
+        assert_eq!(pots(&c).unwrap(), [200, 0, 100, 0]);
+        assert_eq!(goal(&c, velo).unwrap().unwrap().saved, 200);
+        catch_up(&mut c, d("2027-01-10")).unwrap();
+        assert_eq!(goal(&c, velo).unwrap().unwrap().saved, 200, "une seule fois par semaine");
+
+        // Elle range ses 2 € dans Dépenser et les dépense : la semaine suivante,
+        // c'est le nouvel argent de poche qui paie les deux plans.
+        sort(&mut c, d("2027-01-11"), [200, 0, 0]).unwrap();
+        add_move(&c, d("2027-01-12"), "depense", 200, "Livre", None, "enfant").unwrap();
+        catch_up(&mut c, d("2027-01-17")).unwrap();
+        assert_eq!(goal(&c, velo).unwrap().unwrap().saved, 400);
+        assert_eq!(pots(&c).unwrap(), [200, 0, 200, 0], "samedi 16 : 5 − 2 = 3 € ; dimanche : 1 € de plus");
+        let p = plans(&c).unwrap();
+        assert_eq!((p[0].done, p[1].done, p[1].missed), (2, 2, 0));
+
+        // Plus rien nulle part : semaine manquée.
+        sort(&mut c, d("2027-01-18"), [200, 0, 0]).unwrap();
+        add_move(&c, d("2027-01-18"), "depense", 200, "Jeu", None, "enfant").unwrap();
+        save_settings(&c, "Léa", 0, 6).unwrap();
+        catch_up(&mut c, d("2027-01-24")).unwrap();
+        let p = plans(&c).unwrap();
+        assert_eq!((p[0].missed, p[1].missed), (1, 1));
+
+        // Objectif abandonné : son plan s'arrête ; un plan arrêté ne verse plus rien.
+        drop_goal(&c, velo, d("2027-01-25")).unwrap();
+        stop_plan(&c, pot_plan, d("2027-01-25")).unwrap();
+        catch_up(&mut c, d("2027-02-07")).unwrap();
+        assert!(plans(&c).unwrap().is_empty());
+        assert_eq!(weekly_plans(&[], None), 0);
     }
 
     #[test]
