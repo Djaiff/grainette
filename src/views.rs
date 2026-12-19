@@ -644,9 +644,17 @@ pub fn lessons_page(unlocked: i64, done: &[(i64, bool)], per_day: i64) -> String
     } else {
         "Une nouvelle leçon chaque jour. Quelques minutes suffisent !".to_string()
     };
-    let mut html = format!("<h1>Leçons</h1><p class=\"muted\">{intro}</p><ul class=\"lessons\">");
+    let mut html = format!("<h1>Leçons</h1><p class=\"muted\">{intro}</p>");
+    let mut part = "";
     for (i, l) in LESSONS.iter().enumerate() {
         let n = i as i64 + 1;
+        if l.part != part {
+            if !part.is_empty() {
+                html.push_str("</ul>");
+            }
+            part = l.part;
+            html.push_str(&format!("<h2 class=\"part\">{}</h2><ul class=\"lessons\">", esc(part)));
+        }
         let id = l.id;
         let state = done.iter().find(|(k, _)| *k == id);
         if n <= unlocked {
@@ -683,15 +691,22 @@ pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>) -> String {
     let several = l.quiz.len() > 1;
     let quiz = match answered {
         None => {
+            let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0) ^ n as u64;
             let questions: String = l
                 .quiz
                 .iter()
                 .enumerate()
                 .map(|(k, q)| {
-                    let choices: String = q
-                        .choices
-                        .iter()
-                        .enumerate()
+                    // Ordre des réponses tiré à chaque affichage : la valeur envoyée reste
+                    // l'indice d'origine, seule la position à l'écran change.
+                    let mut order: Vec<usize> = (0..q.choices.len()).collect();
+                    for j in (1..order.len()).rev() {
+                        let r = crate::rng::hash(&[seed, k as u64, j as u64]) as usize % (j + 1);
+                        order.swap(j, r);
+                    }
+                    let choices: String = order
+                        .into_iter()
+                        .map(|i| (i, q.choices[i]))
                         .map(|(i, c)| format!(r#"<label class="choice"><input type="radio" name="q{k}" value="{i}" required><span>{}</span></label>"#, esc(c)))
                         .collect();
                     let num = if several { format!("{}/{} · ", k + 1, l.quiz.len()) } else { String::new() };
@@ -708,19 +723,31 @@ pub fn lesson_page(l: &Lesson, answered: Option<&[usize]>) -> String {
                 .zip(answers)
                 .map(|(q, a)| {
                     let ok = q.answer == *a;
-                    format!(
-                        r#"<div class="result {cls}"><p>{mark} {question}</p><p><b>Réponse : {right}</b></p><p>{why}</p></div>"#,
-                        cls = if ok { "good" } else { "bad" },
-                        mark = if ok { "✅" } else { "❌" },
-                        question = esc(q.question),
-                        right = esc(q.choices[q.answer]),
-                        why = esc(q.explanation),
-                    )
+                    if ok {
+                        format!(
+                            r#"<div class="result good"><p>✅ {question}</p><p><b>Réponse : {right}</b></p><p>{why}</p></div>"#,
+                            question = esc(q.question),
+                            right = esc(q.choices[q.answer]),
+                            why = esc(q.explanation),
+                        )
+                    } else {
+                        // Pas de correction tant que tout n'est pas juste : il faut chercher.
+                        format!(
+                            r#"<div class="result bad"><p>❌ {question}</p><p>Tu as répondu « {given} ». Ce n'est pas ça : relis la leçon et cherche encore.</p></div>"#,
+                            question = esc(q.question),
+                            given = esc(q.choices[*a]),
+                        )
+                    }
                 })
                 .collect();
             format!(
                 r#"<h2>{title}</h2>{details}{retry}"#,
-                title = if all { "🎉 Bravo, c'est juste !" } else { "Pas tout à fait…" },
+                title = if all {
+                    "🎉 Bravo, tout est juste !".to_string()
+                } else {
+                    let good = l.quiz.iter().zip(answers).filter(|(q, a)| q.answer == **a).count();
+                    format!("Pas tout à fait… {good} sur {} juste{}", l.quiz.len(), if good > 1 { "s" } else { "" })
+                },
                 retry = if all {
                     "<a class=\"btn btn-big\" href=\"/lecons\">Voir les leçons</a>".to_string()
                 } else {

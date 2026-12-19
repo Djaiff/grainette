@@ -30,11 +30,15 @@ petites leçons chaque jour avec un quiz.
   - trois fusées (Tortue, Comète, Supernova) dont le prix change chaque jour, avec leur
     courbe sur 30 jours, « J'ai mis / Ça vaut / Résultat », achat et revente.
   Les risques et les pertes possibles sont toujours affichés avant de miser.
-- **Leçons** : 15 leçons courtes, trois nouvelles chaque jour (réglable) : d'où vient l'argent,
-  besoin ou envie, épargne, objectif, risque, diversification, comparer les prix,
-  publicité, intérêts, effet boule de neige, partager son argent, budget, emprunter,
-  argent dans les jeux et arnaques, entreprises et actions. Chaque leçon a une chose à
-  essayer et un quiz.
+- **Leçons** : 22 leçons courtes en parcours (les bases, investir et risquer, bien acheter,
+  faire grandir son argent, éviter les pièges, l'argent dans le monde, puis un niveau 2 :
+  prix caché d'un choix, moyens de paiement, garder une trace, arnaques, monnaies,
+  impôts, imprévus et assurance), trois nouvelles chaque jour (réglable). Chaque leçon a
+  une chose à essayer et cinq questions à quatre choix, souvent des calculs en plusieurs
+  étapes. Les réponses sont mélangées à chaque essai, il faut tout juste pour réussir,
+  et la correction des erreurs n'est donnée qu'une fois la leçon réussie. Parcours inspiré
+  d'EDUCFI (Banque de France), du cadre 3-11 ans de Young Money et des repères du
+  Financial Educators Council.
 - **Historique** de tous les mouvements, avec le pot et « besoin / envie ».
 
 ## Ce que fait le parent (🔒, code parent)
