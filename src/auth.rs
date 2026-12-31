@@ -161,12 +161,19 @@ impl Auth {
     }
 
     /// Rôle donné par l'identifiant et le code, s'ils vont ensemble.
+    ///
+    /// Les deux codes sont toujours vérifiés et les identifiants comparés en temps constant :
+    /// la durée de la réponse ne dit pas si l'identifiant existe.
     fn check(&self, id: &str, code: &str) -> Option<Role> {
         let id = normalize_id(id);
-        let id_ok = |wanted: &Option<String>| wanted.as_deref().is_none_or(|w| w == id);
-        if id_ok(&self.parent_id) && self.parent.as_deref().is_some_and(|h| verify(h, code)) {
+        let id_ok = |wanted: &Option<String>| wanted.as_deref().is_none_or(|w| same(w.as_bytes(), id.as_bytes()));
+        let parent_id = id_ok(&self.parent_id);
+        let child_id = id_ok(&self.child_id);
+        let parent_code = self.parent.as_deref().is_some_and(|h| verify(h, code));
+        let child_code = self.child.as_deref().is_some_and(|h| verify(h, code));
+        if parent_id && parent_code {
             Some(Role::Parent)
-        } else if id_ok(&self.child_id) && self.child.as_deref().is_some_and(|h| verify(h, code)) {
+        } else if child_id && child_code {
             Some(Role::Child)
         } else {
             None
@@ -228,6 +235,15 @@ pub struct CodeForm {
     #[serde(default)]
     id: String,
     code: String,
+}
+
+/// Égalité en temps constant (pour une même longueur) : sans sortie anticipée.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    let mut diff = a.len() ^ b.len();
+    for i in 0..a.len().max(b.len()) {
+        diff |= (a.get(i).copied().unwrap_or(0) ^ b.get(i).copied().unwrap_or(0)) as usize;
+    }
+    diff == 0
 }
 
 /// « Raphaëlle » et « raphaelle » sont le même identifiant.
@@ -427,4 +443,16 @@ pub fn prompt_code(label: &str, min_len: usize) -> Result<String, String> {
         return Err("les deux saisies diffèrent".into());
     }
     Ok(first)
+}
+
+#[cfg(test)]
+mod same_tests {
+    #[test]
+    fn same_compares_whole_values() {
+        assert!(super::same(b"papa", b"papa"));
+        assert!(!super::same(b"papa", b"pap"));
+        assert!(!super::same(b"pap", b"papa"));
+        assert!(!super::same(b"papa", b"papi"));
+        assert!(super::same(b"", b""));
+    }
 }
