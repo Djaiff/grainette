@@ -513,3 +513,43 @@ async fn logout_closes_the_app_and_parent_sessions() {
     assert_eq!(st, StatusCode::SEE_OTHER);
     assert!(location(&h).contains("login"));
 }
+
+#[tokio::test]
+async fn identifiers_go_with_their_code() {
+    let a = auth::Auth::new(Some(cheap_hash(CHILD)), Some(cheap_hash(PARENT)))
+        .unwrap()
+        .with_ids(Some("Raphaëlle".into()), Some(" Papa ".into()))
+        .unwrap();
+    let r = router(Arc::new(AppState { db: Mutex::new(db::open(":memory:").unwrap()), auth: a, today: Some(day("2027-01-04")) }));
+    let (_, _, page) = send(&r, get("/login", "")).await;
+    assert!(page.contains("Ton identifiant") && page.contains("autocomplete=\"username\""));
+
+    // Bon code, mauvais identifiant (ou celui de l'autre rôle) : refusé.
+    for form in [format!("id=inconnu&code={CHILD}"), format!("id=papa&code={CHILD}"), format!("code={CHILD}")] {
+        let (st, _, body) = send(&r, post("/login", "", &form)).await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED, "{form}");
+        assert!(body.contains("Identifiant ou code incorrect"));
+    }
+    // Majuscules, accents et espaces ne comptent pas.
+    let (st, h, _) = send(&r, post("/login", "", &format!("id=RAPHAELLE&code={CHILD}"))).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/"));
+    let child = h.get(header::SET_COOKIE).unwrap().to_str().unwrap().split(';').next().unwrap().to_string();
+    let (st, h, _) = send(&r, post("/login", "", &format!("id=papa&code={PARENT}"))).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/"));
+    assert_eq!(h.get_all(header::SET_COOKIE).iter().count(), 2, "le parent ouvre aussi l'espace parent");
+
+    // Espace parent : seulement l'identifiant et le code du parent.
+    let (_, _, page) = send(&r, get("/parent/login", &child)).await;
+    assert!(page.contains("Ton identifiant"));
+    let (st, _, _) = send(&r, post("/parent/login", &child, &format!("id=raphaelle&code={PARENT}"))).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (st, h, _) = send(&r, post("/parent/login", &child, &format!("id=Papa&code={PARENT}"))).await;
+    assert_eq!((st, location(&h)), (StatusCode::SEE_OTHER, "/parent"));
+
+    // Configuration incomplète ou incohérente : refusée au démarrage.
+    let codes = || auth::Auth::new(Some(cheap_hash(CHILD)), Some(cheap_hash(PARENT))).unwrap();
+    assert!(codes().with_ids(Some("a".into()), None).is_err());
+    assert!(codes().with_ids(Some("Léa".into()), Some("lea".into())).is_err());
+    assert!(auth::Auth::new(None, None).unwrap().with_ids(Some("a".into()), Some("b".into())).is_err());
+    assert!(!codes().with_ids(None, None).unwrap().needs_id());
+}

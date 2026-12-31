@@ -146,6 +146,9 @@ les dépenses.
   d'essais par jour. Il peut aussi débloquer la leçon suivante sans attendre, ou remettre
   les leçons à zéro.
 
+Si des identifiants sont configurés, l'écran de connexion demande l'identifiant puis le
+code, et il faut les deux qui vont ensemble : le code parent avec l'identifiant de
+l'enfant est refusé. Les majuscules, les accents et les espaces autour ne comptent pas.
 L'espace parent se referme seul après 30 minutes. Cinq codes faux bloquent l'accès
 15 minutes. Le bouton 🚪 déconnecte l'enfant et le parent.
 
@@ -166,6 +169,8 @@ apparaît et les pages passent en colonnes, sans défilement horizontal. Sur le 
 ```sh
 cargo run --release -- code-enfant   # copier la ligne affichée dans .env
 cargo run --release -- code-parent   # idem
+echo "GRAINETTE_ID_ENFANT=emma" >> .env        # identifiants (facultatifs, les deux ou aucun)
+echo "GRAINETTE_ID_PARENT=papa" >> .env
 echo "GRAINETTE_BIND=0.0.0.0:8090" >> .env
 cargo run --release                  # http://<IP du PC>:8090
 ```
