@@ -834,6 +834,7 @@ async fn serve() {
         .parse()
         .expect("GRAINETTE_BIND invalide");
     let auth = auth::Auth::new(settings.get("GRAINETTE_CODE_ENFANT"), settings.get("GRAINETTE_CODE_PARENT"))
+        .and_then(|a| a.with_ids(settings.get("GRAINETTE_ID_ENFANT"), settings.get("GRAINETTE_ID_PARENT")))
         .unwrap_or_else(|e| {
             eprintln!("{e}");
             std::process::exit(1)

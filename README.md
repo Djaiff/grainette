@@ -90,6 +90,12 @@ clair ou sombre au choix (🌗).
   attendre, ou remettre tout le parcours à zéro (case à cocher ; l'argent ne bouge pas).
 - Annuler un mouvement saisi par erreur (refusé s'il ferait passer un pot sous zéro).
 
+Si des identifiants sont configurés, les écrans de connexion demandent l'identifiant puis le
+code, et il faut les deux qui vont ensemble : le code parent avec l'identifiant de l'enfant
+est refusé. Les majuscules, les accents et les espaces autour ne comptent pas. Que
+l'identifiant ou le code soit faux, le message est le même (« Identifiant ou code
+incorrect »).
+
 L'espace parent se referme seul après 30 minutes ; une action envoyée après ce délai n'est
 pas enregistrée, et la page le dit. La session de l'app dure 90 jours sur un appareil. Cinq
 codes faux depuis une même adresse la bloquent 15 minutes.
@@ -100,12 +106,14 @@ codes faux depuis une même adresse la bloquent 15 minutes.
 cargo build --release
 ./target/release/grainette code-enfant   # demande le code et affiche une ligne à copier dans .env
 ./target/release/grainette code-parent   # idem pour le code parent
+echo "GRAINETTE_ID_ENFANT=emma" >> .env      # identifiants (facultatifs : les deux ou aucun)
+echo "GRAINETTE_ID_PARENT=papa" >> .env
 echo "GRAINETTE_BIND=0.0.0.0:8090" >> .env
 ./target/release/grainette               # puis http://<IP du PC>:8090
 ```
 
 Le fichier `.env` ne contient que des empreintes des codes (Argon2), jamais les codes
-eux-mêmes. Il n'est pas versionné ; gardez-le lisible par vous seul (`chmod 600 .env`).
+eux-mêmes ; les identifiants, eux, y sont en clair. Il n'est pas versionné ; gardez-le lisible par vous seul (`chmod 600 .env`).
 
 Variables reconnues (dans `.env` ou l'environnement) :
 
@@ -113,6 +121,8 @@ Variables reconnues (dans `.env` ou l'environnement) :
 |---|---|---|
 | `GRAINETTE_CODE_ENFANT` | empreinte du code de l'enfant | aucune |
 | `GRAINETTE_CODE_PARENT` | empreinte du code parent | aucune |
+| `GRAINETTE_ID_ENFANT` | identifiant de l'enfant (avec le suivant, ou aucun) | aucun |
+| `GRAINETTE_ID_PARENT` | identifiant du parent, différent de celui de l'enfant | aucun |
 | `GRAINETTE_BIND` | adresse et port d'écoute | `127.0.0.1:8090` |
 | `GRAINETTE_DB` | fichier de la base SQLite | `grainette.db` |
 | `GRAINETTE_ENV_FILE` | fichier de configuration à lire | `.env` |

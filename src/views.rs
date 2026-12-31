@@ -158,15 +158,25 @@ pub fn notice(msg: Option<&str>) -> String {
     format!("<p class=\"notice{}\" role=\"status\">{}</p>", if warn { " warn" } else { "" }, text)
 }
 
-pub fn login_page(error: Option<&str>) -> String {
-    code_page("Grainette", "/login", "Ton code secret (ou le code parent)", error)
+pub fn login_page(error: Option<&str>, with_id: bool) -> String {
+    code_page("Grainette", "/login", "Ton code secret", error, with_id)
 }
 
-pub fn parent_login(error: Option<&str>) -> String {
-    code_page("Espace parent", "/parent/login", "Code parent", error)
+pub fn parent_login(error: Option<&str>, with_id: bool) -> String {
+    code_page("Espace parent", "/parent/login", "Code parent", error, with_id)
 }
 
-fn code_page(title: &str, action: &str, label: &str, error: Option<&str>) -> String {
+/// Écran de connexion ; `with_id` : un identifiant est demandé avant le code.
+fn code_page(title: &str, action: &str, label: &str, error: Option<&str>, with_id: bool) -> String {
+    let id_field = if with_id {
+        r#"<label for="id">Ton identifiant</label>
+      <input id="id" name="id" type="text" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next" required>
+      "#
+    } else {
+        ""
+    };
+    let label = if with_id || action != "/login" { label.to_string() } else { format!("{label} (ou le code parent)") };
+    let help = if with_id { "Tape ton identifiant et ton code, puis appuie sur « Entrer »." } else { "Tape ton code, puis appuie sur « Entrer »." };
     format!(
         r#"{head}
 <body>
@@ -175,10 +185,10 @@ fn code_page(title: &str, action: &str, label: &str, error: Option<&str>) -> Str
     <h1>{title}</h1>
     {err}
     <form method="post" action="{action}">
-      <label for="code">{label}</label>
+      {id_field}<label for="code">{label}</label>
       <input id="code" name="code" type="password" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="go" required>
       <button class="btn btn-primary btn-big" type="submit">Entrer</button>
-      <p class="muted small">Tape ton code, puis appuie sur « Entrer ».</p>
+      <p class="muted small">{help}</p>
     </form>
     {back}
   </main>
@@ -187,6 +197,7 @@ fn code_page(title: &str, action: &str, label: &str, error: Option<&str>) -> Str
         head = head(title),
         plant = plant::svg(0.6, 90, "Une petite plante"),
         title = esc(title),
+        label = esc(&label),
         err = error.map(|e| format!("<p class=\"err\">{}</p>", esc(e))).unwrap_or_default(),
         back = if action == "/parent/login" { "<p><a href=\"/\">← Retour</a></p>" } else { "" },
     )

@@ -1,6 +1,8 @@
 //! Accès : un code enfant (accès à l'app) et un code parent (réglages, versements).
 //! Empreintes Argon2 lues dans l'environnement ou le fichier .env :
 //! GRAINETTE_CODE_ENFANT, GRAINETTE_CODE_PARENT (`grainette code-enfant`, `grainette code-parent`).
+//! En option, des identifiants GRAINETTE_ID_ENFANT et GRAINETTE_ID_PARENT : il faut alors
+//! l'identifiant et le code qui vont ensemble (majuscules, accents et espaces autour ignorés).
 //! Le code parent ouvre aussi l'app. La session parent dure 30 minutes, celle de l'app 90 jours.
 //! Cinq codes faux depuis une même adresse la bloquent 15 minutes.
 
@@ -50,6 +52,9 @@ struct Failures {
 pub struct Auth {
     child: Option<String>,
     parent: Option<String>,
+    /// Identifiants (forme normalisée), demandés en plus des codes s'ils sont configurés.
+    child_id: Option<String>,
+    parent_id: Option<String>,
     sessions: Mutex<HashMap<String, Instant>>,
     parent_sessions: Mutex<HashMap<String, Instant>>,
     failures: Mutex<HashMap<IpAddr, Failures>>,
@@ -98,6 +103,8 @@ impl Auth {
         Ok(Auth {
             child,
             parent,
+            child_id: None,
+            parent_id: None,
             sessions: Mutex::default(),
             parent_sessions: Mutex::default(),
             failures: Mutex::default(),
@@ -106,6 +113,32 @@ impl Auth {
 
     pub fn enabled(&self) -> bool {
         self.parent.is_some()
+    }
+
+    /// Ajoute les identifiants : les deux ou aucun, différents, et seulement avec des codes.
+    pub fn with_ids(mut self, child_id: Option<String>, parent_id: Option<String>) -> Result<Self, String> {
+        let child_id = child_id.map(|v| normalize_id(&v)).filter(|v| !v.is_empty());
+        let parent_id = parent_id.map(|v| normalize_id(&v)).filter(|v| !v.is_empty());
+        match (&child_id, &parent_id) {
+            (None, None) => {}
+            (Some(c), Some(p)) => {
+                if c == p {
+                    return Err("GRAINETTE_ID_ENFANT et GRAINETTE_ID_PARENT doivent être différents".into());
+                }
+                if !self.enabled() {
+                    return Err("des identifiants sans codes ne servent à rien : configure aussi les codes".into());
+                }
+            }
+            _ => return Err("il faut les deux identifiants (GRAINETTE_ID_ENFANT et GRAINETTE_ID_PARENT), ou aucun".into()),
+        }
+        self.child_id = child_id;
+        self.parent_id = parent_id;
+        Ok(self)
+    }
+
+    /// L'écran de connexion demande un identifiant.
+    pub fn needs_id(&self) -> bool {
+        self.parent_id.is_some()
     }
 
     pub fn blocked_for(&self, ip: IpAddr) -> Option<u64> {
@@ -127,11 +160,13 @@ impl Auth {
         }
     }
 
-    /// Rôle donné par le code, s'il est bon.
-    fn check(&self, code: &str) -> Option<Role> {
-        if self.parent.as_deref().is_some_and(|h| verify(h, code)) {
+    /// Rôle donné par l'identifiant et le code, s'ils vont ensemble.
+    fn check(&self, id: &str, code: &str) -> Option<Role> {
+        let id = normalize_id(id);
+        let id_ok = |wanted: &Option<String>| wanted.as_deref().is_none_or(|w| w == id);
+        if id_ok(&self.parent_id) && self.parent.as_deref().is_some_and(|h| verify(h, code)) {
             Some(Role::Parent)
-        } else if self.child.as_deref().is_some_and(|h| verify(h, code)) {
+        } else if id_ok(&self.child_id) && self.child.as_deref().is_some_and(|h| verify(h, code)) {
             Some(Role::Child)
         } else {
             None
@@ -190,7 +225,26 @@ pub async fn guard(State(state): State<Shared>, req: Request, next: Next) -> Res
 
 #[derive(Deserialize)]
 pub struct CodeForm {
+    #[serde(default)]
+    id: String,
     code: String,
+}
+
+/// « Raphaëlle » et « raphaelle » sont le même identifiant.
+pub fn normalize_id(v: &str) -> String {
+    v.trim()
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'à' | 'â' | 'ä' => 'a',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'î' | 'ï' => 'i',
+            'ô' | 'ö' => 'o',
+            'ù' | 'û' | 'ü' => 'u',
+            'ç' => 'c',
+            c => c,
+        })
+        .collect()
 }
 
 fn blocked_message(secs: u64) -> String {
@@ -198,13 +252,14 @@ fn blocked_message(secs: u64) -> String {
 }
 
 /// Vérifie le code (blocage, Argon2 hors du fil principal). Ok(rôle) ou Err(réponse d'erreur).
-async fn try_code(state: &Shared, ip: IpAddr, code: String, parent_page: bool) -> Result<Role, Response> {
-    let page = |msg: &str| if parent_page { views::parent_login(Some(msg)) } else { views::login_page(Some(msg)) };
+async fn try_code(state: &Shared, ip: IpAddr, id: String, code: String, parent_page: bool) -> Result<Role, Response> {
+    let with_id = state.auth.needs_id();
+    let page = |msg: &str| if parent_page { views::parent_login(Some(msg), with_id) } else { views::login_page(Some(msg), with_id) };
     if let Some(secs) = state.auth.blocked_for(ip) {
         return Err((StatusCode::TOO_MANY_REQUESTS, Html(page(&blocked_message(secs)))).into_response());
     }
     let st = state.clone();
-    let role = tokio::task::spawn_blocking(move || st.auth.check(&code)).await.ok().flatten();
+    let role = tokio::task::spawn_blocking(move || st.auth.check(&id, &code)).await.ok().flatten();
     let wanted = if parent_page { role.filter(|r| *r == Role::Parent) } else { role };
     match wanted {
         Some(r) => {
@@ -215,6 +270,7 @@ async fn try_code(state: &Shared, ip: IpAddr, code: String, parent_page: bool) -
             state.auth.record_failure(ip);
             let msg = match state.auth.blocked_for(ip) {
                 Some(secs) => blocked_message(secs),
+                None if with_id => "Identifiant ou code incorrect.".to_string(),
                 None => "Code incorrect.".to_string(),
             };
             Err((StatusCode::UNAUTHORIZED, Html(page(&msg))).into_response())
@@ -226,7 +282,7 @@ pub async fn login_page(State(state): State<Shared>, headers: HeaderMap) -> Resp
     if state.auth.has_app(&headers) {
         return Redirect::to("/").into_response();
     }
-    Html(views::login_page(None)).into_response()
+    Html(views::login_page(None, state.auth.needs_id())).into_response()
 }
 
 pub async fn login(
@@ -237,7 +293,7 @@ pub async fn login(
     if !state.auth.enabled() {
         return Redirect::to("/").into_response();
     }
-    let role = match try_code(&state, peer.ip(), form.code, false).await {
+    let role = match try_code(&state, peer.ip(), form.id, form.code, false).await {
         Ok(r) => r,
         Err(resp) => return resp,
     };
@@ -266,7 +322,7 @@ pub async fn parent_login_page(State(state): State<Shared>, Query(q): Query<Expi
     if state.auth.is_parent(&headers) {
         return Redirect::to("/parent").into_response();
     }
-    Html(views::parent_login(q.expire.is_some().then_some(EXPIRED))).into_response()
+    Html(views::parent_login(q.expire.is_some().then_some(EXPIRED), state.auth.needs_id())).into_response()
 }
 
 pub async fn parent_login(
@@ -277,7 +333,7 @@ pub async fn parent_login(
     if !state.auth.enabled() {
         return Redirect::to("/parent").into_response();
     }
-    if let Err(resp) = try_code(&state, peer.ip(), form.code, true).await {
+    if let Err(resp) = try_code(&state, peer.ip(), form.id, form.code, true).await {
         return resp;
     }
     let pt = random_token();
